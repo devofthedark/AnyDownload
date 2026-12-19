@@ -340,10 +340,15 @@ async function setupPython() {
 
 // Runs one of dl.py's entry points, which say how it went in JSON (see run_for_worker there)
 async function runPython(code) {
-    const { value, error } = JSON.parse(await pyodide.runPythonAsync(code));
+    const { value, error, unsupported } = JSON.parse(await pyodide.runPythonAsync(code));
     // cancelled, or finished just as Cancel was clicked: either way it doesn't count
     job?.signal.throwIfAborted();
-    if (error) throw new Error(error);
+    if (error) {
+        const e = new Error(error);
+        // one of dl.py's own refusals, which the panel doesn't suggest trying with other cookies for
+        if (unsupported) e.name = 'UnsupportedPageError';
+        throw e;
+    }
     return value;
 }
 

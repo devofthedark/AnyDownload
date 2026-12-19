@@ -884,7 +884,12 @@ def _describe(message):
     msg = re.sub(r'^[^\s:]+: ', '', msg)
     return f'{tag}: {msg}'
 
-class PlaylistNotSupported(yt_dlp.utils.YoutubeDLError):
+class NotSupported(yt_dlp.utils.YoutubeDLError):
+    """A page AnyDownload refuses, whatever the cookies. The panel suggests trying again with "Use Cookies"
+    the other way round after any other failure, but not after these (see run_for_worker). yt-dlp lets
+    them through as they are, as they aren't ExtractorErrors"""
+
+class PlaylistNotSupported(NotSupported):
     msg = "Downloading playlists isn't supported. Open a single video to download it."
 
 class BrowserYDL(yt_dlp.YoutubeDL):
@@ -1017,7 +1022,7 @@ def _error_message(err):
 def run_for_worker(name, *args):
     """Runs list_formats or download for the worker. Pyodide would hand it an exception as a whole
     traceback, so it gets JSON instead: {"value": ...} or {"error": "<one line for the panel>"}, with
-    the traceback going to the console"""
+    the traceback going to the console, and "unsupported": true if it's one of our refusals (see NotSupported)"""
     fn = {"list_formats": list_formats, "download": download}[name]
     try:
         return json.dumps({"value": fn(*args)})
@@ -1025,4 +1030,4 @@ def run_for_worker(name, *args):
         # cancelling makes whatever was running fail somehow, which is no news (see _check_cancelled)
         if not js.cancelled():
             traceback.print_exc()
-        return json.dumps({"error": _error_message(err)})
+        return json.dumps({"error": _error_message(err), "unsupported": isinstance(err, NotSupported)})

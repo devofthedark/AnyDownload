@@ -3,7 +3,7 @@
 # videos embedded in or linked from other sites, and YouTube's other frontends (e.g. Invidious instances).
 # scripts/package.mjs has the worker run it right after dl.py, in the same namespace, to change its BrowserYDL.
 
-class YouTubeNotSupported(yt_dlp.utils.YoutubeDLError):
+class YouTubeNotSupported(NotSupported):
     msg = "This video is on YouTube, and downloading from YouTube isn't supported in this version of AnyDownload."
 
 class NoYouTubeYDL(BrowserYDL):

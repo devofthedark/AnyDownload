@@ -241,6 +241,14 @@ async function workerJob(method, params) {
 }
 const wasCancelled = (e) => e.name === 'AbortError';
 
+// What the site hands over can depend on the cookies either way (on YouTube even the client yt-dlp asks
+// differs, see dl.py), so a failure suggests trying again with "Use Cookies" the other way round. Not for
+// dl.py's own refusals, e.g. of a playlist, which cookies don't change (see NotSupported there).
+function failedStatus(prefix, e, usedCookies) {
+    if (e.name === 'UnsupportedPageError') return `${prefix}${e.message}`;
+    return `${prefix}${e.message.replace(/\.$/, '')}. Try again with "Use Cookies" ${usedCookies ? 'unchecked' : 'checked'}.`;
+}
+
 // The worker stops at the next point it checks, then the job's call ends with an AbortError
 cancelBtn.addEventListener('click', () => {
     cancelBtn.disabled = true;
@@ -250,9 +258,10 @@ cancelBtn.addEventListener('click', () => {
 
 loadFormatsBtn.addEventListener('click', async () => {
     statusEl.textContent = 'Loading formats…';
+    const cookies = cookiesBox.checked;
     try {
         // a playlist fails here, as it does for Download (see PlaylistNotSupported in dl.py)
-        const formats = await workerJob('formats', { cookies: cookiesBox.checked });
+        const formats = await workerJob('formats', { cookies });
         formatsLoaded = true;
         loadFormatsBtn.disabled = true;
         formatsById = new Map(formats.map((f) => [f.id, f]));
@@ -264,7 +273,7 @@ loadFormatsBtn.addEventListener('click', async () => {
     } catch (e) {
         // after fail() the status already says what went wrong
         if (failure) return;
-        statusEl.textContent = wasCancelled(e) ? 'Cancelled' : `Error loading formats: ${e.message}`;
+        statusEl.textContent = wasCancelled(e) ? 'Cancelled' : failedStatus('Error loading formats: ', e, cookies);
     }
 });
 
@@ -368,13 +377,14 @@ header.addEventListener('pointercancel', endDrag);
 startBtn.addEventListener('click', async () => {
     statusEl.textContent = 'Starting download…';
     const output = outputSel.value === 'default' ? undefined : outputSel.value;
+    const cookies = cookiesBox.checked;
     try {
         const saved = await workerJob('start', {
-            cookies: cookiesBox.checked, format: formatSelector(), output, only: onlyTrack(),
+            cookies, format: formatSelector(), output, only: onlyTrack(),
         });
         statusEl.textContent = `Finished, saved ${saved.length} file${saved.length === 1 ? '' : 's'}`;
     } catch (e) {
         if (failure) return;
-        statusEl.textContent = wasCancelled(e) ? 'Cancelled' : `Error: ${e.message}`;
+        statusEl.textContent = wasCancelled(e) ? 'Cancelled' : failedStatus('Error: ', e, cookies);
     }
 });
