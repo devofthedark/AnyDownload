@@ -1,0 +1,88 @@
+# Sends a release's store builds to the Chrome Web Store, Edge Add-ons and Firefox Add-ons when the release is
+# published (see release.yml), and submits each for the store's review (scripts/publish.mjs). Opera has no API
+# for this, so opera-store's zip is still uploaded by hand.
+#
+# Each store is its own job, so one failing doesn't hold up the others: fix the cause and re-run that job. To
+# send an existing release again, or to one store only, run this workflow from the Actions tab.
+#
+# Setup: Settings > Environments > New environment "stores". Its secrets only reach jobs that name it, so
+# restrict it to the tags release.yml builds and to main (Deployment branches and tags), and add yourself as
+# a required reviewer if each submission should wait for your OK. Then, in it:
+#   Chrome   In a Google Cloud project, enable the Chrome Web Store API, make a service account and a JSON key
+#            for it. Add the service account's email in the Chrome Web Store Developer Dashboard, under Account.
+#            secret CHROME_SERVICE_ACCOUNT_KEY: the key file's contents
+#            variable CHROME_PUBLISHER_ID: from Publisher > Settings in the dashboard
+#   Edge     Partner Center > Microsoft Edge > Publish API > Create API credentials.
+#            secrets EDGE_CLIENT_ID, EDGE_API_KEY. The key expires every 72 days: make a new one and replace it.
+#            variable EDGE_PRODUCT_ID: the Product ID under Overview > Extension identity (a GUID, not the store's ID)
+#            variable EDGE_NOTES (optional): notes for certification, in place of a link to the release
+#   Firefox  https://addons.mozilla.org/developers/addon/api/key/
+#            secrets AMO_JWT_ISSUER, AMO_JWT_SECRET
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to send to the stores (e.g. 1.2.2)
+        required: true
+      store:
+        description: Store
+        type: choice
+        options: [all, chrome, edge, firefox]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # a pre-release only goes to the stores when sent from the Actions tab
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    strategy:
+      fail-fast: false
+      matrix:
+        store: ${{ fromJSON(inputs.store && inputs.store != 'all' && format('["{0}"]', inputs.store) || '["chrome", "edge", "firefox"]') }}
+    runs-on: ubuntu-latest
+    environment: stores
+    # one submission per store at a time: a store refuses a new one while it's still taking the last
+    concurrency:
+      group: publish-${{ matrix.store }}
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      TARGET: ${{ fromJSON('{"chrome":"chrome-store","edge":"edge-store","firefox":"firefox"}')[matrix.store] }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      # the stores' update notice links to the release's notes, so they have to be public first
+      - name: Check the release is published
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != false ]; then
+            echo "::error::Release $TAG is a draft. Publish it first."
+            exit 1
+          fi
+
+      - name: Download the build
+        run: gh release download "$TAG" --pattern "anydownload-$TAG-$TARGET.zip" --dir dist
+
+      # each job gets its own store's credentials only
+      - name: Submit to the store
+        run: node scripts/publish.mjs "${{ matrix.store }}" "dist/anydownload-$TAG-$TARGET.zip"
+        env:
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ env.TAG }}
+          CHROME_SERVICE_ACCOUNT_KEY: ${{ matrix.store == 'chrome' && secrets.CHROME_SERVICE_ACCOUNT_KEY || '' }}
+          CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
+          CHROME_ITEM_ID: mdoljjlgpiambkbjmfbbnjikjpehgdfp
+          EDGE_CLIENT_ID: ${{ matrix.store == 'edge' && secrets.EDGE_CLIENT_ID || '' }}
+          EDGE_API_KEY: ${{ matrix.store == 'edge' && secrets.EDGE_API_KEY || '' }}
+          EDGE_PRODUCT_ID: ${{ vars.EDGE_PRODUCT_ID }}
+          EDGE_NOTES: ${{ vars.EDGE_NOTES }}
+          AMO_JWT_ISSUER: ${{ matrix.store == 'firefox' && secrets.AMO_JWT_ISSUER || '' }}
+          AMO_JWT_SECRET: ${{ matrix.store == 'firefox' && secrets.AMO_JWT_SECRET || '' }}

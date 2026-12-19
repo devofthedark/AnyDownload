@@ -3,6 +3,8 @@
 #   1. bump "version" in src/manifest.json and commit
 #   2. git tag <version> && git push origin <version>      (a bare version, e.g. 1.2.2)
 #   3. on GitHub, edit the draft's notes (the extension's update notices show them) and publish it
+#   4. publishing it sends the Chrome, Edge and Firefox builds to their stores (publish.yml); upload
+#      opera-store's zip to Opera Add-ons by hand
 #
 # The release is a draft until then so it never goes public without its zips: the chrome build's
 # update checker (src/updater/check.js) looks for anydownload-<version>-chrome.zip on the latest release.
