@@ -245,7 +245,7 @@ class OPFSFile(io.RawIOBase):
             self._pos = self._handle.getSize()
         else:
             self._pos = 0
-        self._strmode = "b" not in mode
+        # always bytes: a text mode gets an io.TextIOWrapper on top (see OPFSStore._wrap)
         js.console.debug(f'[OPFS translation layer] OPFSFile.__init__(name="{name}", mode="{mode}")')
 
     
@@ -264,10 +264,8 @@ class OPFSFile(io.RawIOBase):
     def seekable(self) -> bool:
         return True
 
-    def write(self, b: bytearray | str) -> int:
+    def write(self, b: bytes | bytearray | memoryview) -> int:
         js.console.debug(f'[OPFS translation layer] OPFSFile(name="{self.name}").write([len {len(b)}])')
-        if self._strmode:
-            b = bytearray(b, "utf-8")
         n = len(b)
         if not n:
             return 0
@@ -290,14 +288,12 @@ class OPFSFile(io.RawIOBase):
             self._pos += got
         return got
 
-    def read(self, size: int =-1) -> bytes | str:
+    def read(self, size: int =-1) -> bytes:
         if size is None or size < 0:
             size = max(0, self._handle.getSize() - self._pos)
         buf = bytearray(size)
         got = self.readinto(buf)
-        if not self._strmode:
-            return bytes(buf[:got])
-        return bytes(buf[:got]).decode("utf-8")
+        return bytes(buf[:got])
 
     def seek(self, offset, whence=os.SEEK_SET):
         if whence == os.SEEK_SET:
@@ -496,6 +492,18 @@ os.unlink = unlink
 
 os.utime = lambda *a, **k: None
 
+# yt-dlp writes some files with open() rather than sanitize_open(): thumbnails, and subtitles it already
+# has the text of. Those belong in the store too.
+import builtins
+_open = builtins.open
+def _opfs_open(file, mode="r", *args, **kwargs):
+    path = os.fspath(file) if isinstance(file, (str, os.PathLike)) else None
+    if isinstance(path, str) and _in_opfs(path):
+        # the store's text files are always UTF-8, as yt-dlp asks for anyway
+        return dir_store.open_file(path, mode)
+    return _open(file, mode, *args, **kwargs)
+builtins.open = _opfs_open
+
 
 #Patch FFmpeg post-processors to use MediaBunny instead
 
@@ -568,30 +576,70 @@ def _tags_for(info):
     if date and len(str(date)) == 8:
         date = str(date)
         tags['date'] = f'{date[0:4]}-{date[4:6]}-{date[6:8]}'
- 
+
+    return tags
+
+# The panel's "Embed" boxes, set by download() for each download: what goes into the file besides the
+# media. These are the defaults, for any the panel doesn't name.
+EMBED = {'metadata': True, 'thumbnail': False, 'subtitles': False}
+EMBED_DEFAULTS = dict(EMBED)
+
+# Containers Mediabunny writes cover art into that players read it from: MP4's covr, Matroska's attachments,
+# MP3's ID3 APIC, FLAC's and Ogg's picture blocks, and an ID3 tag for WAV (in an "id3 " chunk, see formatFor in
+# mediabunny-merge.js) and ADTS AAC (ahead of the stream). Neither of those last two formats has a place of its
+# own for pictures, so fewer players show them. MOV gets it as an mdta "covr" key, which isn't QuickTime's own
+# for artwork, so FFmpeg doesn't see it.
+COVER_CONTAINERS = {'mp4', 'm4a', 'mkv', 'mka', 'webm', 'mp3', 'flac', 'ogg', 'opus', 'wav', 'aac'}
+
+# Subtitle files the merger can embed: Mediabunny reads WebVTT, and the merger turns SRT into it
+EMBED_SUB_EXTS = ('vtt', 'srt')
+
+def _thumbnail_path(info):
+    """The thumbnail yt-dlp wrote next to the download (writethumbnail), if any"""
     for thumb in reversed(info.get('thumbnails') or []):
         if thumb.get('filepath'):
-            tags['coverFrom'] = thumb['filepath']
-            break
- 
-    return tags
+            return thumb['filepath']
+    return None
+
+def _language_code(lang):
+    """yt-dlp's subtitle language (e.g. "en", "en-US", "pt-BR") as Mediabunny's three-letter ISO 639-2/T code"""
+    base = lang.split('-')[0].lower()
+    if re.fullmatch(r'[a-z]{3}', base):
+        return base
+    return yt_dlp.utils.ISO639Utils.short2long(base) if re.fullmatch(r'[a-z]{2}', base) else None
+
+def _subtitle_tracks(store, info):
+    """The subtitles yt-dlp wrote next to the download (writesubtitles) that the merger can embed, as
+    (path, the merger's track) pairs"""
+    tracks = []
+    for lang, sub in (info.get('requested_subtitles') or {}).items():
+        path = sub.get('filepath')
+        if not path or sub.get('ext') not in EMBED_SUB_EXTS or not store.exists(path):
+            continue
+        track = {'name': store._key(path), 'format': sub['ext'], 'label': sub.get('name') or lang}
+        code = _language_code(lang)
+        if code:
+            track['languageCode'] = code
+        tracks.append((path, track))
+    return tracks
 
 class _MediabunnyPP(PostProcessor):
     store = dir_store
     bridge = mb_bridge
-    write_tags = True
 
     @property
     def available(self):
         return True
 
-    def _mux(self, info, sources, out_path, container, tags=None, label=None):
+    def _mux(self, info, sources, out_path, container, tags=None, label=None, subtitles=None):
+        """Muxes `sources` into `out_path`. `tags` is what _maybe_tags gives, `subtitles` the merger's
+        subtitle tracks (see _subtitle_tracks)"""
         store, bridge = self.store, self.bridge
 
         if not bridge.supports(container):
             raise PostProcessingError(f'Mediabunny cannot write .{container}')
 
-        names = [s['name'] for s in sources]
+        names = [s['name'] for s in sources] + [s['name'] for s in subtitles or []]
         if tags and tags.get('coverFrom'):
             tags = dict(tags, coverFrom=store._key(tags['coverFrom']))
             names.append(tags['coverFrom'])
@@ -609,21 +657,32 @@ class _MediabunnyPP(PostProcessor):
         }
         if tags:
             payload['tags'] = _opts(**tags)
+        if subtitles:
+            payload['subtitles'] = [_opts(**s) for s in subtitles]
         if label:
             js.set_status(f'{label}…')
 
         try:
-            run_sync(bridge.mux(_opts(**payload)))
+            result = run_sync(bridge.mux(_opts(**payload)))
         except Exception as err:
             # cancelling stops the mux too (see mediabunny-merge.js)
             _check_cancelled()
             raise PostProcessingError(str(err)) from err
 
         info['__mb_muxed'] = True
+        # Each mux writes only the tags it's given, none of its sources', so this is what the file holds
+        # now. MediabunnyEmbedPP adds whatever's missing.
+        info['__mb_embedded'] = {'metadata': EMBED['metadata'], 'cover': bool(result.cover)}
         return out_path
 
-    def _maybe_tags(self, info):
-        return _tags_for(info) if self.write_tags else None
+    def _maybe_tags(self, info, container):
+        """The tags the panel's "Embed" boxes ask for, for a mux into `container`: the metadata, and the
+        thumbnail as cover art"""
+        tags = _tags_for(info) if EMBED['metadata'] else {}
+        cover = _thumbnail_path(info) if EMBED['thumbnail'] and container in COVER_CONTAINERS else None
+        if cover:
+            tags['coverFrom'] = cover
+        return tags or None
 
 class MediabunnyMergerPP(_MediabunnyPP):
 
@@ -644,7 +703,7 @@ class MediabunnyMergerPP(_MediabunnyPP):
             })
         target = info['filepath']
         self.to_screen(f'merging formats into "{target}"')
-        self._mux(info, sources, target, info['ext'], self._maybe_tags(info),
+        self._mux(info, sources, target, info['ext'], self._maybe_tags(info, info['ext']),
                   label=f'Merging video and audio into .{info["ext"]}')
         return to_merge, info
 
@@ -695,7 +754,7 @@ class MediabunnyExtractAudioPP(_MediabunnyPP):
 
         self.to_screen(f'Extracting audio to "{target}"')
         verb = 'Converting' if codec else 'Extracting'
-        self._mux(info, [source], target, ext, self._maybe_tags(info), label=f'{verb} audio to .{ext}')
+        self._mux(info, [source], target, ext, self._maybe_tags(info, ext), label=f'{verb} audio to .{ext}')
 
         info['filepath'] = target
         info['ext'] = ext
@@ -743,11 +802,11 @@ class MediabunnyVideoOnlyPP(_MediabunnyPP):
         label = 'Removing the audio track'
         if target == path:
             temp = f'{name}.video'
-            self._mux(info, [source], temp, ext, self._maybe_tags(info), label=label)
+            self._mux(info, [source], temp, ext, self._maybe_tags(info, ext), label=label)
             self.store.remove(name)
             self.store.rename(temp, name)
             return [], info
-        self._mux(info, [source], target, ext, self._maybe_tags(info), label=label)
+        self._mux(info, [source], target, ext, self._maybe_tags(info, ext), label=label)
         info['filepath'] = target
         info['ext'] = ext
         return [path], info
@@ -777,7 +836,7 @@ class MediabunnyVideoRemuxerPP(_MediabunnyPP):
         source = {'name': self.store._key(path), 'video': True, 'audio': True}
 
         self.to_screen(f'Remuxing video into {wanted}')
-        self._mux(info, [source], target, wanted, self._maybe_tags(info), label=f'Converting .{current} to .{wanted}')
+        self._mux(info, [source], target, wanted, self._maybe_tags(info, wanted), label=f'Converting .{current} to .{wanted}')
 
         info['filepath'] = target
         info['ext'] = wanted
@@ -823,11 +882,57 @@ class MediabunnyRemuxFixupPP(_MediabunnyPP):
  
         self.to_screen(f'Fixing container of "{path}"')
         source = {'name': name, 'video': True, 'audio': True}
-        self._mux(info, [source], temp, info['ext'], self._maybe_tags(info), label=f'Fixing up the .{info["ext"]} container')
- 
+        self._mux(info, [source], temp, info['ext'], self._maybe_tags(info, info['ext']), label=f'Fixing up the .{info["ext"]} container')
+
         self.store.remove(name)
         self.store.rename(temp, name)
         return [], info
+
+class MediabunnyEmbedPP(_MediabunnyPP):
+    """The panel's "Embed" boxes, after every other post-processor: puts the subtitles and thumbnail yt-dlp
+    wrote next to the download into it, along with the metadata, unless a mux on the way already did. What the
+    container can't hold stays next to it, so it's saved as a file of its own, as it is if embedding fails"""
+
+    def run(self, info):
+        path, ext = info['filepath'], info['ext']
+        name = self.store._key(path)
+        done = info.get('__mb_embedded') or {}
+        subtitles = _subtitle_tracks(self.store, info) if EMBED['subtitles'] and self.bridge.supportsSubtitles(ext) else []
+        cover = EMBED['thumbnail'] and ext in COVER_CONTAINERS and _thumbnail_path(info)
+        missing = [what for what, wanted in (
+            ('metadata', EMBED['metadata'] and not done.get('metadata')),
+            ('thumbnail', cover and not done.get('cover')),
+            ('subtitles', subtitles),
+        ) if wanted]
+        if missing and not self.bridge.supports(ext):
+            self.report_warning(f'Mediabunny cannot write .{ext}, so nothing was embedded in "{path}"')
+            missing = []
+        if missing:
+            # everything goes in again, as a mux writes only what it's given (see _mux)
+            things = [what for what, wanted in (
+                ('metadata', EMBED['metadata']), ('thumbnail', cover), ('subtitles', subtitles)) if wanted]
+            temp = f'{name}.embed'
+            self.to_screen(f'Embedding {_join(things)} in "{path}"')
+            try:
+                self._mux(info, [{'name': name, 'video': True, 'audio': True}], temp, ext,
+                          self._maybe_tags(info, ext), label=f'Embedding {_join(things)}',
+                          subtitles=[track for _, track in subtitles])
+            except PostProcessingError as err:
+                self.report_warning(f'Could not embed {_join(missing)} in "{path}": {err}')
+                if self.store.exists(temp):
+                    self.store.remove(temp)
+                return [], info
+            self.store.remove(name)
+            self.store.rename(temp, name)
+        # what's in the file now isn't needed next to it too
+        embedded = [p for p, _ in subtitles] if missing else []
+        if cover and (info.get('__mb_embedded') or {}).get('cover'):
+            embedded.append(cover)
+        return embedded, info
+
+def _join(things):
+    """["a", "b", "c"] -> "a, b and c" """
+    return things[0] if len(things) == 1 else f'{", ".join(things[:-1])} and {things[-1]}'
 
 
 class _NoopPP(PostProcessor):
@@ -976,19 +1081,30 @@ def list_formats(use_cookies=False):
         })
     return formats
 
-def download(use_cookies=False, fmt=None, output=None, only=None):
+def download(use_cookies=False, fmt=None, output=None, only=None, embed=None):
     """Download the current page. `use_cookies` is the panel's "Use Cookies": whether yt-dlp gets
     the page's cookies (see _ydl_opts). `fmt` is a yt-dlp format selector; empty means yt-dlp's default.
     `output` is the container extension to end up with; empty keeps whatever yt-dlp picks.
-    `only` is "audio" or "video" to drop the other track if the downloaded format has both"""
+    `only` is "audio" or "video" to drop the other track if the downloaded format has both.
+    `embed` is the panel's "Embed" boxes as JSON, e.g. {"metadata": true, "thumbnail": false, "subtitles": false}"""
     # the worker deletes the store dir after each download, so get a fresh handle
     dir_store._dir = OPFSStore.open(STORE_DIR)._dir
+    wanted = json.loads(embed) if embed else {}
+    for key, default in EMBED_DEFAULTS.items():
+        EMBED[key] = bool(wanted.get(key, default))
     opts = _ydl_opts(use_cookies)
     if fmt:
         opts["format"] = fmt
     audio_codec = next((k for k, (ext, _) in AUDIO_TARGETS.items() if ext == output), None)
     if output and not audio_codec:
         opts["merge_output_format"] = output
+    if EMBED["thumbnail"]:
+        opts["writethumbnail"] = True
+    # Audio alone has nowhere to put subtitles. yt-dlp picks one language, English if there is one; only the
+    # site's own subtitles, not any captions it generates
+    if EMBED["subtitles"] and only != "audio" and not audio_codec:
+        opts["writesubtitles"] = True
+        opts["subtitlesformat"] = "vtt/srt/best"
     ydl = BrowserYDL(opts)
     # added directly: yt-dlp's postprocessor registry still maps the FFmpeg keys to the FFmpeg classes
     if only == "audio" and not audio_codec:  # converting to an audio format drops the video anyway
@@ -1001,6 +1117,9 @@ def download(use_cookies=False, fmt=None, output=None, only=None):
     elif output:
         # merges already land in `output`; this covers single-file downloads
         ydl.add_post_processor(MediabunnyVideoRemuxerPP(ydl, preferedformat=output), when="post_process")
+    if any(EMBED.values()):
+        # last, so it sees the file as it ends up
+        ydl.add_post_processor(MediabunnyEmbedPP(ydl), when="post_process")
     try:
         ydl.download([run_sync(js.cur_url())])
     finally:

@@ -359,7 +359,7 @@ async function listFormats(cookies) {
     return await runPython("run_for_worker('list_formats', _web_cookies)");
 }
 
-async function runDownload(cookies, format, output, only) {
+async function runDownload(cookies, format, output, only, embed) {
     await readPage(cookies);
     const { root, inMemory } = await storage;
     // Clear out the previous download's files here rather than right after handing them
@@ -372,8 +372,10 @@ async function runDownload(cookies, format, output, only) {
         pyodide.globals.set("_web_format", format || "");
         pyodide.globals.set("_web_output", output || "");
         pyodide.globals.set("_web_only", only || "");
+        // the panel's "Embed" boxes, as JSON: dl.py fills in any it doesn't name
+        pyodide.globals.set("_web_embed", JSON.stringify(embed ?? {}));
         set_status("Extracting video info from this page…");
-        await runPython("run_for_worker('download', _web_cookies, _web_format, _web_output, _web_only)");
+        await runPython("run_for_worker('download', _web_cookies, _web_format, _web_output, _web_only, _web_embed)");
         handedOff = true;
         const store = await root.getDirectoryHandle(STORE_DIR);
         const saved = [];
@@ -398,8 +400,8 @@ worker.handle("formats", async ({ cookies } = {}) => {
     return await runJob(() => listFormats(cookies === true));
 });
 
-worker.handle("start", async ({ cookies, format, output, only } = {}) => {
-    return await runJob(() => runDownload(cookies === true, format, output, only));
+worker.handle("start", async ({ cookies, format, output, only, embed } = {}) => {
+    return await runJob(() => runDownload(cookies === true, format, output, only, embed));
 });
 
 // the panel's Cancel button

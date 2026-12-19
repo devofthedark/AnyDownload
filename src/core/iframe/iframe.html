@@ -130,12 +130,12 @@
             color: var(--muted);
         }
         #formats label span { width: 48px; flex: none; }
-        #output-warning, #memory-note {
+        #output-warning, #memory-note, #subtitles-warning {
             display: none;
             color: var(--warning);
             font-size: 12px;
         }
-        #output-warning.active, #memory-note.active { display: block; }
+        #output-warning.active, #memory-note.active, #subtitles-warning.active { display: block; }
         #formats select {
             flex: 1;
             min-width: 0;
@@ -188,6 +188,18 @@
             font-size: 12px;
         }
         #cookies .help:hover + #cookies-help, #cookies .help:focus + #cookies-help { display: block; }
+        #embed {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            /* wraps where a platform's font is wider: at 340px the row has only a few pixels to spare */
+            gap: 4px 8px;
+            color: var(--muted);
+        }
+        #embed > span { width: 48px; flex: none; }
+        #embed label { gap: 4px; cursor: pointer; }
+        #embed label:has(:disabled) { cursor: default; opacity: .6; }
+        #embed input { margin: 0; }
         #load-formats {
             align-self: flex-start;
             background: none;
@@ -271,6 +283,13 @@
                 <span class="help" tabindex="0" aria-describedby="cookies-help">?</span>
                 <div id="cookies-help" role="tooltip">Download as the account you're signed in with on this site, by using your cookies for it.</div>
             </div>
+            <div id="embed" title="Where the file's format can't hold one of these, it's saved as a file of its own">
+                <span>Embed</span>
+                <label title="The title, uploader, date and description"><input type="checkbox" id="embed-metadata" checked disabled>Metadata</label>
+                <label title="The thumbnail, as cover art"><input type="checkbox" id="embed-thumbnail" disabled>Thumbnail</label>
+                <label title="The subtitles, as a track you can turn on in the player"><input type="checkbox" id="embed-subtitles" disabled>Subtitles</label>
+            </div>
+            <div id="subtitles-warning">⚠ Many players, such as Apple's and mpv, can't show subtitles in .mp4 or .mkv files. In .webm they show.</div>
             <button id="load-formats" disabled>Load available formats</button>
         </div>
         <button id="start" disabled>Download</button>

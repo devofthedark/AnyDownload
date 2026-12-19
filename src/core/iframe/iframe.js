@@ -15,6 +15,13 @@ const outputSel = document.getElementById('output-format');
 const outputWarning = document.getElementById('output-warning');
 const cookiesBox = document.getElementById('use-cookies');
 const memoryNote = document.getElementById('memory-note');
+const subtitlesWarning = document.getElementById('subtitles-warning');
+// What goes into the file besides the media, see MediabunnyEmbedPP in dl.py
+const embedBoxes = {
+    metadata: document.getElementById('embed-metadata'),
+    thumbnail: document.getElementById('embed-thumbnail'),
+    subtitles: document.getElementById('embed-subtitles'),
+};
 document.getElementById('version').textContent = `v${chrome.runtime.getManifest().version}`;
 const NS = 'ytx';
 // whether the worker has said it's ready, and why it failed for good if it did (see fail())
@@ -213,16 +220,52 @@ cookiesBox.addEventListener('change', () => {
     updateStartEnabled();
 });
 
+// The "Embed" boxes are remembered from one panel to the next, unlike "Use Cookies"
+const EMBED_KEY = 'embed';
+const embedChoices = () => Object.fromEntries(Object.entries(embedBoxes).map(([key, box]) => [key, box.checked]));
+// the boxes start out as iframe.html has them, which is also what's remembered until one is changed
+chrome.storage.local.get({ [EMBED_KEY]: embedChoices() }).then(({ [EMBED_KEY]: saved }) => {
+    for (const [key, box] of Object.entries(embedBoxes)) box.checked = saved[key] ?? box.checked;
+    updateSubtitlesWarning();
+});
+for (const box of Object.values(embedBoxes)) {
+    box.addEventListener('change', () => chrome.storage.local.set({ [EMBED_KEY]: embedChoices() }));
+}
+
 // While the worker loads formats or downloads, the choices are locked and Cancel takes Download's place
-function setBusy(busy) {
+let busy = true;
+function setBusy(value) {
+    busy = value;
     startBtn.hidden = busy;
     cancelBtn.hidden = !busy;
     cancelBtn.disabled = false;
     cancelBtn.textContent = 'Cancel';
-    for (const el of [videoSel, audioSel, outputSel, cookiesBox]) el.disabled = busy;
+    for (const el of [videoSel, audioSel, outputSel, cookiesBox, ...Object.values(embedBoxes)]) el.disabled = busy;
     loadFormatsBtn.disabled = busy || formatsLoaded;
+    updateSubtitlesEnabled();
     updateStartEnabled();
 }
+
+// an audio-only download has nowhere to put subtitles, so dl.py doesn't fetch any for one
+function updateSubtitlesEnabled() {
+    const audioOnly = videoSel.value === 'none';
+    embedBoxes.subtitles.disabled = busy || !!failure || audioOnly;
+    embedBoxes.subtitles.parentElement.title = audioOnly
+        ? "Audio-only downloads can't hold subtitles"
+        : 'The subtitles, as a track you can turn on in the player';
+    updateSubtitlesWarning();
+}
+videoSel.addEventListener('change', updateSubtitlesEnabled);
+
+// Mediabunny embeds subtitles as WebVTT, which in MP4 and Matroska few players read (FFmpeg can't, as of
+// 9.0); WebM's they do. "Auto" may well end up .mp4, so it gets the warning too. MOV can't take them at all,
+// so dl.py saves them as a file of their own there.
+function updateSubtitlesWarning() {
+    const wanted = embedBoxes.subtitles.checked && videoSel.value !== 'none';
+    subtitlesWarning.classList.toggle('active', wanted && !['webm', 'mov'].includes(outputSel.value));
+}
+outputSel.addEventListener('change', updateSubtitlesWarning);
+embedBoxes.subtitles.addEventListener('change', updateSubtitlesWarning);
 
 // A worker call that can take a while, offering Cancel meanwhile. A cancelled one throws an AbortError.
 async function workerJob(method, params) {
@@ -290,7 +333,9 @@ function fail(message) {
     worker.terminate();
     startBtn.hidden = false;
     cancelBtn.hidden = true;
-    for (const el of [startBtn, videoSel, audioSel, outputSel, cookiesBox, loadFormatsBtn]) el.disabled = true;
+    for (const el of [startBtn, videoSel, audioSel, outputSel, cookiesBox, loadFormatsBtn, ...Object.values(embedBoxes)]) {
+        el.disabled = true;
+    }
     progressWrap.classList.remove('active');
     statusEl.textContent = `Error: ${message.replace(/\.$/, '')}. Close this panel and open it again to retry.`;
 }
@@ -380,7 +425,7 @@ startBtn.addEventListener('click', async () => {
     const cookies = cookiesBox.checked;
     try {
         const saved = await workerJob('start', {
-            cookies, format: formatSelector(), output, only: onlyTrack(),
+            cookies, format: formatSelector(), output, only: onlyTrack(), embed: embedChoices(),
         });
         statusEl.textContent = `Finished, saved ${saved.length} file${saved.length === 1 ? '' : 's'}`;
     } catch (e) {

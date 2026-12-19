@@ -25,11 +25,15 @@
         aac: 'AdtsOutputFormat',
     };
 
-    function formatFor(container) {
+    // withCover: WAV's own tags (a LIST/INFO chunk) are text only, so for cover art they go in an "id3 "
+    // chunk instead, as foobar2000, Mp3tag and FFmpeg read them. Without a cover WAV keeps INFO, which more
+    // programs read.
+    function formatFor(container, withCover) {
         var name = CONTAINER_FORMATS[container];
         if (!name) return null;
         var Ctor = mb()[name];
-        return Ctor ? new Ctor() : null;
+        if (!Ctor) return null;
+        return name === 'WavOutputFormat' && withCover ? new Ctor({ metadataFormat: 'id3' }) : new Ctor();
     }
 
     function createMerger(dirName, options) {
@@ -75,6 +79,26 @@
             });
         }
 
+        // MP4 only takes JPEG or PNG cover art, and sites' thumbnails are often WebP, so anything else becomes
+        // a JPEG. Told apart by their bytes: files in OPFS have no type.
+        async function coverImage(file) {
+            var data = new Uint8Array(await file.arrayBuffer());
+            if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { data: data, mimeType: 'image/jpeg' };
+            if (data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) {
+                return { data: data, mimeType: 'image/png' };
+            }
+            var bitmap = await createImageBitmap(new Blob([data]));
+            var canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            var ctx = canvas.getContext('2d');
+            // JPEG has no transparency, which would otherwise come out black
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(bitmap, 0, 0);
+            bitmap.close();
+            var jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 });
+            return { data: new Uint8Array(await jpeg.arrayBuffer()), mimeType: 'image/jpeg' };
+        }
+
         async function buildTags(handle, tags) {
             var out = {};
             for (var k in tags) {
@@ -87,17 +111,36 @@
             if (tags.coverFrom) {
                 try {
                     var fh = await handle.getFileHandle(tags.coverFrom);
-                    var img = await fh.getFile();
-                    out.images = [{
-                        data: new Uint8Array(await img.arrayBuffer()),
-                        mimeType: img.type || 'image/jpeg',
-                        kind: 'coverFront',
-                    }];
+                    var image = await coverImage(await fh.getFile());
+                    out.images = [{ data: image.data, mimeType: image.mimeType, kind: 'coverFront' }];
                 } catch (e) {
+                    // left out: dl.py then keeps the thumbnail as a file of its own
                     console.warn('[mb] cover art unavailable:', tags.coverFrom, e);
                 }
             }
             return out;
+        }
+
+        // SRT is WebVTT but for the header and the comma before the milliseconds
+        function srtToVtt(text) {
+            return 'WEBVTT\n\n' + text.replace(/\r\n?/g, '\n').replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2');
+        }
+
+        // The subtitle files `subtitles` names (see _subtitle_tracks in dl.py) as tracks of `output`, with
+        // their text to add once it has started
+        async function addSubtitleTracks(M, handle, output, subtitles) {
+            var tracks = [];
+            for (var i = 0; i < subtitles.length; i++) {
+                var sub = subtitles[i];
+                var file = await (await handle.getFileHandle(sub.name)).getFile();
+                var text = (await file.text()).replace(/^\uFEFF/, '');
+                var source = new M.TextSubtitleSource('webvtt');
+                var meta = { name: sub.label };
+                if (sub.languageCode) meta.languageCode = sub.languageCode;
+                output.addSubtitleTrack(source, meta);
+                tracks.push({ source: source, text: sub.format === 'srt' ? srtToVtt(text) : text });
+            }
+            return tracks;
         }
 
         // After a failed mux, let go of everything it holds. Above all the output file: while its
@@ -113,6 +156,12 @@
         return {
             supports: function (container) {
                 return formatFor(container) !== null;
+            },
+
+            // whether `container` can hold the subtitle tracks mux() writes, which are WebVTT
+            supportsSubtitles: function (container) {
+                var format = formatFor(container);
+                return !!format && format.getSupportedSubtitleCodecs().includes('webvtt');
             },
 
             capabilities: async function () {
@@ -154,8 +203,7 @@
                 var sources = opts.sources;
                 var outputName = opts.outputName;
 
-                var format = formatFor(opts.container);
-                if (!format) {
+                if (!formatFor(opts.container)) {
                     throw new Error('no Mediabunny output format for ".' + opts.container + '"');
                 }
                 for (var s = 0; s < sources.length; s++) {
@@ -179,14 +227,13 @@
                 if (signal) signal.addEventListener('abort', stop);
 
                 try {
+                    var tags = opts.tags ? await buildTags(handle, opts.tags) : null;
+                    var format = formatFor(opts.container, !!(tags && tags.images));
                     output = new M.Output({
                         format: format,
                         target: new M.StreamTarget(writable, { chunked: true }),
                     });
-
-                    if (opts.tags) {
-                        output.setMetadataTags(await buildTags(handle, opts.tags));
-                    }
+                    if (tags) output.setMetadataTags(tags);
 
                     var progress = new Array(sources.length).fill(0);
                     var reencoding = [];
@@ -251,10 +298,20 @@
                         }
                     }
 
+                    var subtitleTracks = await addSubtitleTracks(M, handle, output, opts.subtitles || []);
+
                     // aborted while setting up, when stop() could miss conversions made after it ran
                     if (signal) signal.throwIfAborted();
                     report(0);
                     await output.start();
+
+                    // added alongside the conversions rather than before them, in case the muxer holds the
+                    // subtitles back until the other tracks catch up
+                    var subtitlesAdded = Promise.all(subtitleTracks.map(function (t) {
+                        return t.source.add(t.text).then(function () { t.source.close(); });
+                    }));
+                    // awaited below, unless a conversion fails first, which mustn't leave this unhandled
+                    subtitlesAdded.catch(function () {});
 
                     for (var until = 1; ; until += 1) {
                         await Promise.all(
@@ -264,6 +321,7 @@
                         if (done) break;
                     }
 
+                    await subtitlesAdded;
                     await output.finalize();
                 } catch (err) {
                     await abandon(output, conversions, writable);
@@ -273,7 +331,8 @@
                 }
 
                 var written = await (await handle.getFileHandle(outputName)).getFile();
-                return written.size;
+                // whether the cover art went in, which dl.py needs to know to drop the thumbnail's file
+                return { size: written.size, cover: !!(tags && tags.images) };
             },
         };
     }
