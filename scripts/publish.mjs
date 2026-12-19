@@ -46,20 +46,11 @@ async function poll(what, check, { interval = 5000, timeout = 15 * 60_000 } = {}
 }
 
 // Chrome Web Store API v2: https://developer.chrome.com/docs/webstore/using-api
+// CHROME_ACCESS_TOKEN is the publishing service account's, for the chromewebstore scope: in the workflow,
+// from google-github-actions/auth; by hand, from `gcloud auth print-access-token
+// --impersonate-service-account=<email> --scopes=https://www.googleapis.com/auth/chromewebstore`
 async function chrome(zip, manifest) {
-    // a service account's access token, from a JWT signed with its key
-    const key = JSON.parse(env('CHROME_SERVICE_ACCOUNT_KEY'));
-    const now = Math.floor(Date.now() / 1000);
-    const assertion = jwt(
-        { alg: 'RS256', typ: 'JWT', kid: key.private_key_id },
-        { iss: key.client_email, scope: 'https://www.googleapis.com/auth/chromewebstore', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 },
-        (body) => crypto.sign('sha256', Buffer.from(body), key.private_key),
-    );
-    const { json: token } = await request('Signing in', 'https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
-    });
-    const headers = { Authorization: `Bearer ${token.access_token}` };
+    const headers = { Authorization: `Bearer ${env('CHROME_ACCESS_TOKEN')}` };
     const api = 'https://chromewebstore.googleapis.com';
     const item = `publishers/${env('CHROME_PUBLISHER_ID')}/items/${env('CHROME_ITEM_ID')}`;
 

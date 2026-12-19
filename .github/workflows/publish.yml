@@ -8,9 +8,29 @@
 # Setup: Settings > Environments > New environment "stores". Its secrets only reach jobs that name it, so
 # restrict it to the tags release.yml builds and to main (Deployment branches and tags), and add yourself as
 # a required reviewer if each submission should wait for your OK. Then, in it:
-#   Chrome   In a Google Cloud project, enable the Chrome Web Store API, make a service account and a JSON key
-#            for it. Add the service account's email in the Chrome Web Store Developer Dashboard, under Account.
-#            secret CHROME_SERVICE_ACCOUNT_KEY: the key file's contents
+#   Chrome   No key: the job signs in to Google as a service account with GitHub's OIDC token (Workload
+#            Identity Federation), which Google only accepts from this repository's jobs in this environment.
+#            In a Google Cloud project, with PROJECT set to its ID and gcloud signed in:
+#              gcloud services enable chromewebstore.googleapis.com iam.googleapis.com \
+#                iamcredentials.googleapis.com sts.googleapis.com --project="$PROJECT"
+#              gcloud iam service-accounts create anydownload-publisher --project="$PROJECT"
+#              gcloud iam workload-identity-pools create github --project="$PROJECT" --location=global
+#              gcloud iam workload-identity-pools providers create-oidc anydownload --project="$PROJECT" \
+#                --location=global --workload-identity-pool=github \
+#                --issuer-uri=https://token.actions.githubusercontent.com \
+#                --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository \
+#                --attribute-condition="assertion.repository == 'devofthedark/AnyDownload'"
+#              POOL=$(gcloud iam workload-identity-pools describe github --project="$PROJECT" \
+#                --location=global --format='value(name)')
+#              gcloud iam service-accounts add-iam-policy-binding \
+#                "anydownload-publisher@$PROJECT.iam.gserviceaccount.com" --project="$PROJECT" \
+#                --role=roles/iam.workloadIdentityUser \
+#                --member="principal://iam.googleapis.com/$POOL/subject/repo:devofthedark/AnyDownload:environment:stores"
+#              gcloud iam workload-identity-pools providers describe anydownload --project="$PROJECT" \
+#                --location=global --workload-identity-pool=github --format='value(name)'
+#            Add the service account's email in the Chrome Web Store Developer Dashboard, under Account.
+#            variable CHROME_WORKLOAD_IDENTITY_PROVIDER: what the last command prints
+#            variable CHROME_SERVICE_ACCOUNT: anydownload-publisher@<project>.iam.gserviceaccount.com
 #            variable CHROME_PUBLISHER_ID: from Publisher > Settings in the dashboard
 #   Edge     Partner Center > Microsoft Edge > Publish API > Create API credentials.
 #            secrets EDGE_CLIENT_ID, EDGE_API_KEY. The key expires every 72 days: make a new one and replace it.
@@ -36,6 +56,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # GitHub's OIDC token, for signing in to Google as the Chrome job's service account
 
 jobs:
   publish:
@@ -72,12 +93,25 @@ jobs:
       - name: Download the build
         run: gh release download "$TAG" --pattern "anydownload-$TAG-$TARGET.zip" --dir dist
 
+      # a short-lived access token for the service account linked in the Chrome Web Store dashboard
+      - name: Sign in to Google
+        id: google
+        if: matrix.store == 'chrome'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.CHROME_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CHROME_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 1800s
+          create_credentials_file: false
+
       # each job gets its own store's credentials only
       - name: Submit to the store
         run: node scripts/publish.mjs "${{ matrix.store }}" "dist/anydownload-$TAG-$TARGET.zip"
         env:
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ env.TAG }}
-          CHROME_SERVICE_ACCOUNT_KEY: ${{ matrix.store == 'chrome' && secrets.CHROME_SERVICE_ACCOUNT_KEY || '' }}
+          CHROME_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
           CHROME_PUBLISHER_ID: ${{ vars.CHROME_PUBLISHER_ID }}
           CHROME_ITEM_ID: mdoljjlgpiambkbjmfbbnjikjpehgdfp
           EDGE_CLIENT_ID: ${{ matrix.store == 'edge' && secrets.EDGE_CLIENT_ID || '' }}
