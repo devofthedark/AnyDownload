@@ -9,10 +9,10 @@
     "postinstall": "node scripts/vendor.mjs"
   },
   "dependencies": {
-    "@mediabunny/aac-encoder": "1.66.7",
-    "@mediabunny/flac-encoder": "1.66.7",
-    "@mediabunny/mp3-encoder": "1.66.7",
-    "mediabunny": "1.66.7",
+    "@mediabunny/aac-encoder": "1.66.8",
+    "@mediabunny/flac-encoder": "1.66.8",
+    "@mediabunny/mp3-encoder": "1.66.8",
+    "mediabunny": "1.66.8",
     "pyodide": "314.0.8"
   },
   "engines": {
