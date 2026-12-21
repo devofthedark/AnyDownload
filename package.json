@@ -6,6 +6,7 @@
     "vendor": "node scripts/vendor.mjs",
     "update": "node scripts/update.mjs",
     "package": "node scripts/package.mjs",
+    "test:e2e": "node scripts/e2e-suite.mjs",
     "postinstall": "node scripts/vendor.mjs"
   },
   "dependencies": {
@@ -14,6 +15,9 @@
     "@mediabunny/mp3-encoder": "1.66.8",
     "mediabunny": "1.66.8",
     "pyodide": "314.0.8"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
   },
   "engines": {
     "node": ">=20.11"

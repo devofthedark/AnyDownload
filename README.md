@@ -101,6 +101,26 @@ rejects packages that contain a `.zip` file. Only the `chrome` build has the upd
 browser updates store installs itself. Only the `firefox` build has the panel's notice for when Firefox hasn't given
 AnyDownload access to websites (in `src/firefox/`).
 
+## Testing
+
+The tests load a build into a real browser and download from a page they serve themselves. They need `ffmpeg` on PATH,
+and either `firefox` on PATH (or its path in `FIREFOX_PATH`) or Chrome for Testing:
+
+```sh
+npx playwright-core install chromium
+```
+
+Then, after `npm run package`:
+
+```sh
+npm run test:e2e -- downloads failures --root dist/chrome
+npm run test:e2e -- downloads failures --root dist/firefox --browser firefox
+npm run test:e2e -- updater --root dist/chrome
+```
+
+CI runs these on each pull request, with `downloads` on every build. They don't cover YouTube. To try one download from a
+real page, run `node scripts/e2e.mjs --url <page>`; the other options are at the top of `scripts/e2e.mjs`.
+
 ## Credits
 
 - [yt-dlp][yt-dlp]: the extraction engine
