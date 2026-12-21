@@ -183,9 +183,11 @@ function formatSelector() {
     // to those; the worker then drops the unwanted track (see onlyTrack)
     if (v === 'none') return a === 'default' ? 'ba/b' : a;
     if (a === 'none') return v === 'default' ? 'bv/b' : v;
-    if (v === 'default') return `bv+${a}`;
-    // a format that already carries audio doesn't need a second track merged in
-    if (a === 'default') return hasCodec(formatsById.get(v)?.acodec) ? v : `${v}+ba`;
+    // without a video of its own to add the audio to, all there is comes with audio already
+    if (v === 'default') return `bv+${a}/b`;
+    // A format that already carries audio doesn't need a second track merged in. Many sites don't say
+    // whether theirs do: with no separate audio to be had, it's the format alone.
+    if (a === 'default') return hasCodec(formatsById.get(v)?.acodec) ? v : `${v}+ba/${v}`;
     return `${v}+${a}`;
 }
 
