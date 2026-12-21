@@ -302,6 +302,9 @@ function failedStatus(prefix, e, usedCookies) {
     return `${prefix}${e.message.replace(/\.$/, '')}. Try again with "Use Cookies" ${usedCookies ? 'unchecked' : 'checked'}.`;
 }
 
+// `warning` is what didn't stop the job but may have cost it some formats (see _solver_problem in dl.py)
+const withWarning = (text, warning) => warning ? `${text}. ${warning}` : text;
+
 // The worker stops at the next point it checks, then the job's call ends with an AbortError
 cancelBtn.addEventListener('click', () => {
     cancelBtn.disabled = true;
@@ -315,7 +318,7 @@ loadFormatsBtn.addEventListener('click', async () => {
     const page = pagesSeen;
     try {
         // a playlist fails here, as it does for Download (see PlaylistNotSupported in dl.py)
-        const formats = await workerJob('formats', { cookies });
+        const { formats, warning } = await workerJob('formats', { cookies });
         if (page !== pagesSeen) {
             statusEl.textContent = 'The page changed while its formats were loading. Load them again to pick one.';
             return;
@@ -327,7 +330,7 @@ loadFormatsBtn.addEventListener('click', async () => {
         // only "none" rules audio out: an unknown acodec can still be audio, e.g. HLS audio renditions
         fillSelect(audioSel, formats.filter((f) => f.vcodec === 'none' && f.acodec !== 'none'), audioLabel);
         loadFormatsBtn.textContent = `${formats.length} formats loaded`;
-        statusEl.textContent = 'Ready to download';
+        statusEl.textContent = withWarning('Ready to download', warning);
     } catch (e) {
         // after fail() the status already says what went wrong
         if (failure) return;
@@ -439,10 +442,10 @@ startBtn.addEventListener('click', async () => {
     const output = outputSel.value === 'default' ? undefined : outputSel.value;
     const cookies = cookiesBox.checked;
     try {
-        const saved = await workerJob('start', {
+        const { saved, warning } = await workerJob('start', {
             cookies, format: formatSelector(), output, only: onlyTrack(), embed: embedChoices(),
         });
-        statusEl.textContent = `Finished, saved ${saved.length} file${saved.length === 1 ? '' : 's'}`;
+        statusEl.textContent = withWarning(`Finished, saved ${saved.length} file${saved.length === 1 ? '' : 's'}`, warning);
     } catch (e) {
         if (failure) return;
         statusEl.textContent = wasCancelled(e) ? 'Cancelled' : failedStatus('Error: ', e, cookies);

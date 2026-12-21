@@ -166,17 +166,37 @@ class FetchRH(RequestHandler):
 
 # JS Challenge
 
-from yt_dlp.extractor.youtube.jsc.provider import register_provider, register_preference
+from yt_dlp.extractor.youtube.jsc.provider import (
+    JsChallengeProviderError,
+    register_provider,
+    register_preference
+)
 from yt_dlp.extractor.youtube.jsc._builtin.ejs import EJSBaseJCP
+
+# Why YouTube's JavaScript challenges couldn't be solved, if they couldn't, for run_for_worker to tell the
+# panel: yt-dlp itself only warns on the console, and goes on without the formats that needed them
+SOLVER_ERRORS = []
 
 @register_provider
 class NativeJSEngineJCP(EJSBaseJCP):
     JS_RUNTIME_NAME = "yt-dlp-web-sandbox-runner"
     PROVIDER_VERSION = "0.0.1"
     BUG_REPORT_LOCATION = "https://github.com/devofthedark/AnyDownload/issues?q="
+    def _real_bulk_solve(self, requests):
+        try:
+            for response in super()._real_bulk_solve(requests):
+                if response.error:
+                    SOLVER_ERRORS.append(str(response.error))
+                yield response
+        except Exception as err:
+            SOLVER_ERRORS.append(str(err))
+            raise
     def _run_js_runtime(self, stdin):
-        resp = run_sync(js.jsc(stdin))
-        return resp
+        try:
+            return run_sync(js.jsc(stdin))
+        except JsException as err:
+            _check_cancelled()
+            raise JsChallengeProviderError(str(err).removeprefix('Error: ')) from err
     @functools.cache
     def is_available(self):
         return True
@@ -1172,15 +1192,30 @@ def _error_message(err):
     message = re.split(r'[;.]?\s*please report this issue on\b', message, maxsplit=1, flags=re.IGNORECASE)[0]
     return _describe(message)
 
+def _solver_problem():
+    """Why YouTube's JavaScript challenge couldn't be solved, as one line for the panel, or None if it could"""
+    if not SOLVER_ERRORS:
+        return None
+    why = (SOLVER_ERRORS[0].strip() or 'unknown error').splitlines()[0]
+    return f"YouTube's JavaScript challenge couldn't be solved: {why}"
+
 def run_for_worker(name, *args):
     """Runs list_formats or download for the worker. Pyodide would hand it an exception as a whole
     traceback, so it gets JSON instead: {"value": ...} or {"error": "<one line for the panel>"}, with
-    the traceback going to the console, and "unsupported": true if it's one of our refusals (see NotSupported)"""
+    the traceback going to the console, and "unsupported": true if it's one of our refusals (see NotSupported).
+    "warning" comes with a value that may be missing something"""
     fn = {"list_formats": list_formats, "download": download}[name]
+    SOLVER_ERRORS.clear()
     try:
-        return json.dumps({"value": fn(*args)})
+        value = fn(*args)
+        problem = _solver_problem()
+        return json.dumps({"value": value, "warning": problem and f"Some formats may be missing. {problem}"})
     except Exception as err:
         # cancelling makes whatever was running fail somehow, which is no news (see _check_cancelled)
         if not js.cancelled():
             traceback.print_exc()
-        return json.dumps({"error": _error_message(err), "unsupported": isinstance(err, NotSupported)})
+        unsupported = isinstance(err, NotSupported)
+        message, problem = _error_message(err), _solver_problem()
+        if problem and not unsupported:
+            message = f'{message.removesuffix(".")}. {problem}'
+        return json.dumps({"error": message, "unsupported": unsupported})

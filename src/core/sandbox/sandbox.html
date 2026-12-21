@@ -18,27 +18,21 @@
     });
     sandbox.handle("jsc", async (params, { signal }) => {
       console.debug("[Sandbox] got JS challenge solve request");
+      // The script prints its answer with console.log. Its warnings and errors aren't part of that, so they
+      // stay on the console, and if it throws, so does this: the worker passes on why (see dl.py).
       const logs = [];
-      let url;
+      const { log } = console;
+      const url = URL.createObjectURL(new Blob([params.code], { type: "text/javascript" }));
       try {
-
-        // hijack console.log
-        const log = (...args) => {
-          logs.push(args.join(" "));
-        }
-        console.log = log;
-        console.warn = log;
-        console.error = log;
-
-
-        const blob = new Blob([params.code], { type: "text/javascript" });
-        url = URL.createObjectURL(blob);
+        console.log = (...args) => logs.push(args.join(" "));
         await import(url);
       } finally {
+        console.log = log;
         URL.revokeObjectURL(url);
-        console.debug("[Sandbox] JS Challenge solved");
-        return logs.join("\n");
       }
+      if (!logs.length) throw new Error("the solver gave no answer");
+      console.debug("[Sandbox] JS Challenge solved");
+      return logs.join("\n");
     })
     sandbox.handle("ping", async (params, { signal }) => {
       return "pong";

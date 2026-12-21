@@ -92,10 +92,14 @@ function abortPageFetch(id) {
     }
 }
 
+// How long the sandbox gets to solve a challenge. It takes seconds, but a slow or busy device can need far
+// longer than that; Cancel ends the wait sooner.
+const SOLVER_TIMEOUT = 180_000;
+
 // thin wrappers around RPC calls to give to python
 async function jsc(code) {
     set_status("Solving YouTube's JavaScript challenge in the sandbox…");
-    return await worker.call("sandbox", "jsc", { code: code }, { signal: job?.signal });
+    return await worker.call("sandbox", "jsc", { code: code }, { signal: job?.signal, timeout: SOLVER_TIMEOUT });
 }
 async function mint_potoken(content_binding, mint_cold_start_token, mint_error_token) {
     set_status("Getting a PO token from the page's YouTube player…");
@@ -362,9 +366,10 @@ async function setupPython() {
     await pyodide.runPythonAsync(await (await fetch("/core/worker/dl.py")).text())
 }
 
-// Runs one of dl.py's entry points, which say how it went in JSON (see run_for_worker there)
+// Runs one of dl.py's entry points, which say how it went in JSON (see run_for_worker there). `warning` is
+// what the panel should mention though it worked, if anything.
 async function runPython(code) {
-    const { value, error, unsupported } = JSON.parse(await pyodide.runPythonAsync(code));
+    const { value, warning, error, unsupported } = JSON.parse(await pyodide.runPythonAsync(code));
     // cancelled, or finished just as Cancel was clicked: either way it doesn't count
     job?.signal.throwIfAborted();
     if (error) {
@@ -373,14 +378,15 @@ async function runPython(code) {
         if (unsupported) e.name = 'UnsupportedPageError';
         throw e;
     }
-    return value;
+    return { value, warning };
 }
 
 async function listFormats(cookies) {
     await readPage(cookies);
     pyodide.globals.set("_web_cookies", cookies);
     set_status("Extracting video info from this page…");
-    return await runPython("run_for_worker('list_formats', _web_cookies)");
+    const { value: formats, warning } = await runPython("run_for_worker('list_formats', _web_cookies)");
+    return { formats, warning };
 }
 
 async function runDownload(cookies, format, output, only, embed) {
@@ -399,7 +405,7 @@ async function runDownload(cookies, format, output, only, embed) {
         // the panel's "Embed" boxes, as JSON: dl.py fills in any it doesn't name
         pyodide.globals.set("_web_embed", JSON.stringify(embed ?? {}));
         set_status("Extracting video info from this page…");
-        await runPython("run_for_worker('download', _web_cookies, _web_format, _web_output, _web_only, _web_embed)");
+        const { warning } = await runPython("run_for_worker('download', _web_cookies, _web_format, _web_output, _web_only, _web_embed)");
         handedOff = true;
         const store = await root.getDirectoryHandle(STORE_DIR);
         const saved = [];
@@ -410,7 +416,7 @@ async function runDownload(cookies, format, output, only, embed) {
             await worker.call('iframe', 'dl', {file: file, name:name});
             saved.push(name);
         }
-        return saved;
+        return { saved, warning };
     } finally {
         // Only files handed to the panel have to stay, as OPFS ones are read lazily (see above). In
         // memory the panel's files hold their own data, and a failed or cancelled download leaves
