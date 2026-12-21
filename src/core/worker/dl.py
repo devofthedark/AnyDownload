@@ -69,6 +69,23 @@ class FetchStream:
 
 from yt_dlp.networking.common import RequestHandler, Response, Request, register_rh
 from yt_dlp.networking.exceptions import HTTPError, TransportError
+from yt_dlp.utils import int_or_none, parse_http_range
+
+def _hidden_content_range(request, headers):
+    """The Content-Range of a partial (206) response that has none to see. The page's fetch hides it from
+    another site's responses unless they expose it (CORS), and without it yt-dlp takes the rest of a file it's
+    resuming for the whole file, so only that would get saved. A 206 is for the range asked for, and
+    Content-Length is never hidden, so those say what it was. None if no range was asked for"""
+    start, end, _ = parse_http_range(request.headers.get('Range'))
+    if start is None:
+        return None
+    length = int_or_none(headers.get('content-length'))
+    if not length:
+        return f'bytes {start}-{"" if end is None else end}'
+    last = start + length - 1
+    # asked for the rest of the file, or for more than there was: either way it ends there
+    total = last + 1 if end is None or last < end else '*'
+    return f'bytes {start}-{last}/{total}'
 
 @register_rh
 class FetchRH(RequestHandler):
@@ -129,6 +146,10 @@ class FetchRH(RequestHandler):
         r_headers = {}
         for k, v in response.headers:
             r_headers[k] = v
+        if response.status == 206 and 'content-range' not in r_headers:
+            content_range = _hidden_content_range(request, r_headers)
+            if content_range:
+                r_headers['content-range'] = content_range
         res = Response(
             # no body for e.g. HEAD requests
             fp = FetchStream(response.reader) if response.reader else io.BytesIO(),
