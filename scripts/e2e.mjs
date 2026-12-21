@@ -93,7 +93,6 @@ const { values: opts } = parseArgs({
         formats: { type: 'boolean', default: false },
         'formats-only': { type: 'boolean', default: false },
         'probe-headers': { type: 'boolean', default: false },
-        'want-header': { type: 'string', multiple: true },
         video: { type: 'string' },
         audio: { type: 'string' },
         output: { type: 'string' },
@@ -293,8 +292,6 @@ let stallEndedAt = null;
 // media segments the extension asked for, from either server: only downloading asks for these, extracting
 // reads the manifests
 let segmentRequests = 0;
-// --want-header: what each of the extension's manifest and segment requests arrived with
-const mediaRequests = [];
 // --formats: what the panel said once "Load available formats" was done, and the tallest video offered
 let formatsStatus = null;
 let formatsMaxHeight = null;
@@ -363,7 +360,7 @@ function serveGithub(req, res, p) {
     }
 }
 
-function serve(label = 'page') {
+function serve() {
     const site = path.join(tmp, 'site');
     const server = http.createServer((req, res) => {
         const p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -390,8 +387,6 @@ function serve(label = 'page') {
         // not the page's own <video>s, which Chrome plays HLS in itself
         const dest = req.headers['sec-fetch-dest'];
         if (/\.(ts|m4s)$/.test(p) && dest !== 'video' && dest !== 'audio') segmentRequests++;
-        // the extension's requests (fetch's, not the page's own <video>s), for --want-header
-        if (p.startsWith('/media/') && dest === 'empty') mediaRequests.push({ path: p, headers: req.headers, server: label });
         if (opts.stall && !stalledPath && target && /\.(ts|m4s)$/.test(p)) {
             stalledPath = p;
             log(`server: stalling ${p} (${opts.stall}; ${from})`);
@@ -471,11 +466,6 @@ function makeExtension(origin) {
     if (opts.anonymous) {
         patch(path.join(ext, 'core/worker/worker.js'), 'const credentials = sameOrigin && useCookies ?', 'const credentials = false ?');
     }
-    // --want-header: every request asks for these, as an extractor would (a JSON object is a Python dict too)
-    if (opts['want-header']) {
-        patch(dlPy, '        _check_cancelled()\n        new_headers = {}',
-            `        _check_cancelled()\n        request.headers.update(${JSON.stringify(wantedHeaders())})\n        new_headers = {}`);
-    }
     extVersion = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8')).version;
     return ext;
 }
@@ -542,37 +532,6 @@ async function savedCookieNames(profile, url) {
     } finally {
         db.close();
     }
-}
-
-// --want-header 'Name: value', lowercased as the server sees them
-const wantedHeaders = () => Object.fromEntries((opts['want-header'] ?? []).map((h) => {
-    const [name, ...value] = h.split(':');
-    return [name.trim().toLowerCase(), value.join(':').trim()];
-}));
-
-// Whether every manifest and segment request the extension sent arrived with the wanted headers, and the
-// segments with the Accept-Encoding: identity yt-dlp's HTTP downloader asks for itself. Requests from the
-// worker and the page's are counted apart: with --cross the page's go to the media server as CORS
-// requests, so with an Origin, and the worker's then go without one.
-function wantedHeadersVerdict() {
-    const wanted = { ...wantedHeaders() };
-    let ok = true;
-    const fromWorker = (r) => r.server === 'media' && !r.headers.origin;
-    for (const [name, value] of Object.entries(wanted)) {
-        const missing = mediaRequests.filter((r) => r.headers[name] !== value);
-        console.log(`${name}: ${mediaRequests.length - missing.length}/${mediaRequests.length} requests had "${value}"`
-            + ` (${mediaRequests.filter(fromWorker).length} from the worker)`);
-        for (const r of missing.slice(0, 3)) console.log(`  ${r.path}${fromWorker(r) ? ' (worker)' : ''}: ${JSON.stringify(r.headers[name] ?? null)}`);
-        if (missing.length || !mediaRequests.length) ok = false;
-    }
-    for (const r of mediaRequests) {
-        log(`want-header: ${r.path} site=${r.headers['sec-fetch-site']} origin=${r.headers.origin ?? '-'} referer=${r.headers.referer ?? '-'}`);
-    }
-    const segments = mediaRequests.filter((r) => /\.(ts|m4s)$/.test(r.path));
-    const identity = segments.filter((r) => r.headers['accept-encoding'] === 'identity');
-    console.log(`accept-encoding: ${identity.length}/${segments.length} segment requests had "identity"`);
-    if (identity.length !== segments.length || !segments.length) ok = false;
-    return ok;
 }
 
 function probe(file) {
@@ -1631,7 +1590,7 @@ async function main() {
     const server = opts.url ? null : await serve();
     const origin = opts.url ? new URL(opts.url).origin : `http://127.0.0.1:${server.address().port}`;
     // --cross: the media comes from another origin (another port), so the worker fetches it itself
-    const mediaServer = opts.cross ? await serve('media') : null;
+    const mediaServer = opts.cross ? await serve() : null;
     if (!opts.url) makeMedia(mediaServer ? `http://127.0.0.1:${mediaServer.address().port}` : '');
     const ext = makeExtension(origin);
     const pageUrl = opts.url ?? (opts.youtube === 'page' ? `https://www.youtube.com/watch?v=${YOUTUBE_ID}` : `${origin}/`);
@@ -1800,7 +1759,6 @@ async function main() {
         console.log(`the formats offered go up to ${formatsMaxHeight}p, expected at least ${minHeight}p`);
         ok = false;
     }
-    if (opts['want-header']) ok = wantedHeadersVerdict() && ok;
     if (summary.files.length !== 1 + sidecars.length) {
         console.log(`saved ${summary.files.length} files, expected ${1 + sidecars.length}`);
         ok = false;
