@@ -143,6 +143,26 @@
             return tracks;
         }
 
+        // Throws if the output wouldn't have what it's supposed to: Mediabunny leaves out a track it can't
+        // write, e.g. as it doesn't know its codec, and a composable conversion always counts as valid, even
+        // with no tracks left. With `keepAllTracks` none may go missing; without, that's fine as long as
+        // there's another of its type, e.g. an MP3 only takes the first of a file's audio tracks.
+        async function checkTracks(conversions, container, keepAllTracks) {
+            var kept = conversions.flatMap(function (c) { return c.utilizedTracks; });
+            var lost = conversions.flatMap(function (c) { return c.discardedTracks; }).filter(function (d) {
+                return d.reason !== 'discarded_by_user'
+                    && (keepAllTracks || !kept.some(function (t) { return t.type === d.track.type; }));
+            });
+            if (lost.length) {
+                var what = await Promise.all(lost.map(async function (d) {
+                    var codec = await d.track.getCodec() || await d.track.getInternalCodecId();
+                    return d.track.type + (typeof codec === 'string' ? ' (' + codec + ')' : '') + ': ' + d.reason.replace(/_/g, ' ');
+                }));
+                throw new Error('cannot write every track to .' + container + ' — ' + what.join('; '));
+            }
+            if (!kept.length) throw new Error('found no track to write to .' + container);
+        }
+
         // After a failed mux, let go of everything it holds. Above all the output file: while its
         // writable is open the file stays locked, so the worker can't clear the directory and this
         // job's leftovers would get saved along with the next download.
@@ -261,17 +281,6 @@
                         });
                         conversions.push(conversion);
 
-                        if (!conversion.isValid) {
-                            var why = conversion.discardedTracks
-                                .map(function (t) {
-                                    return ((t.track && t.track.type) || '?') + ': ' + t.reason;
-                                })
-                                .join('; ');
-                            throw new Error(
-                                'cannot mux "' + src.name + '" into .' + opts.container + ' — ' + why
-                            );
-                        }
-
                         // Mediabunny copies a track as-is unless its codec doesn't fit the container
                         // or we ask for a different codec/bitrate; mirror that check so the UI can tell
                         // a quick remux apart from a slow re-encode.
@@ -297,6 +306,8 @@
                             })(i);
                         }
                     }
+
+                    await checkTracks(conversions, opts.container, opts.keepAllTracks);
 
                     var subtitleTracks = await addSubtitleTracks(M, handle, output, opts.subtitles || []);
 

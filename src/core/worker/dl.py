@@ -631,9 +631,11 @@ class _MediabunnyPP(PostProcessor):
     def available(self):
         return True
 
-    def _mux(self, info, sources, out_path, container, tags=None, label=None, subtitles=None):
+    def _mux(self, info, sources, out_path, container, tags=None, label=None, subtitles=None, keep_all=False):
         """Muxes `sources` into `out_path`. `tags` is what _maybe_tags gives, `subtitles` the merger's
-        subtitle tracks (see _subtitle_tracks)"""
+        subtitle tracks (see _subtitle_tracks). Fails rather than lose all the video or audio asked for, and
+        with `keep_all` rather than lose any track (see checkTracks in mediabunny-merge.js): that's for
+        rewriting a file that's fine as it is"""
         store, bridge = self.store, self.bridge
 
         if not bridge.supports(container):
@@ -653,7 +655,8 @@ class _MediabunnyPP(PostProcessor):
             'outputName': store._key(out_path),
             'container': container,
             'jobId': store._key(out_path),
-            'label': label
+            'label': label,
+            'keepAllTracks': keep_all
         }
         if tags:
             payload['tags'] = _opts(**tags)
@@ -867,13 +870,15 @@ class MediabunnyMetadataPP(_MediabunnyPP):
  
         self.to_screen(f'Adding metadata to "{path}"')
         source = {'name': name, 'video': True, 'audio': True}
-        self._mux(info, [source], temp, info['ext'], _tags_for(info), label='Writing metadata')
+        self._mux(info, [source], temp, info['ext'], _tags_for(info), label='Writing metadata', keep_all=True)
  
         self.store.remove(name)
         self.store.rename(temp, name)
         return [], info
 
 class MediabunnyRemuxFixupPP(_MediabunnyPP):
+    """Rewrites a download whose container may be off, e.g. MPEG-TS in an .mp4. If that fails, the download
+    is kept as it came, which most players can still play, rather than thrown away"""
 
     def run(self, info):
         path = info['filepath']
@@ -882,7 +887,14 @@ class MediabunnyRemuxFixupPP(_MediabunnyPP):
  
         self.to_screen(f'Fixing container of "{path}"')
         source = {'name': name, 'video': True, 'audio': True}
-        self._mux(info, [source], temp, info['ext'], self._maybe_tags(info, info['ext']), label=f'Fixing up the .{info["ext"]} container')
+        try:
+            self._mux(info, [source], temp, info['ext'], self._maybe_tags(info, info['ext']),
+                      label=f'Fixing up the .{info["ext"]} container', keep_all=True)
+        except PostProcessingError as err:
+            self.report_warning(f'Could not fix the container of "{path}": {err}')
+            if self.store.exists(temp):
+                self.store.remove(temp)
+            return [], info
 
         self.store.remove(name)
         self.store.rename(temp, name)
@@ -916,7 +928,7 @@ class MediabunnyEmbedPP(_MediabunnyPP):
             try:
                 self._mux(info, [{'name': name, 'video': True, 'audio': True}], temp, ext,
                           self._maybe_tags(info, ext), label=f'Embedding {_join(things)}',
-                          subtitles=[track for _, track in subtitles])
+                          subtitles=[track for _, track in subtitles], keep_all=True)
             except PostProcessingError as err:
                 self.report_warning(f'Could not embed {_join(missing)} in "{path}": {err}')
                 if self.store.exists(temp):
