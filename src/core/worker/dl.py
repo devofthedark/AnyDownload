@@ -131,7 +131,8 @@ class FetchRH(RequestHandler):
             "timeout": self._calculate_timeout(request),
         }
         if referrer:
-            # fetch only sends one from the page's origin, so the background sets any other (see proxyfetch in content.js)
+            # fetch only sends one from the page's origin, so the background sets any other (see proxyfetch in
+            # content.js, and workerFetch in worker.js for when the page can't make the request)
             js_compat_request["referrer"] = referrer
         # js.console.debug("Sending HTTP request:", js_compat_request, "proxy", proxy)
 

@@ -126,7 +126,26 @@ async function send(request, proxy, signal) {
             console.debug(`page fetch of ${request.url} failed (${e.message}), retrying from the worker`);
         }
     }
-    const { method, url, body, headers, timeout } = request;
+    const response = await workerFetch(request, signal);
+    // The Referer is only set for the URL asked for, not for where that redirects to, e.g. to a CDN that
+    // refuses requests without one: ask there directly, once
+    if (response.status === 403 && response.redirected && request.referrer && request.method === "GET") {
+        response.abortRequest();
+        return workerFetch({ ...request, url: response.url }, signal);
+    }
+    return response;
+}
+
+// send()'s request from this worker, which isn't held to the page's CORS
+async function workerFetch({ method, url, body, headers, referrer, timeout }, signal) {
+    // From here the Referer would be missing, and some sites refuse requests for their media without it, so
+    // the background sets it on this request, as it does for the page's (see proxyfetch in content.js)
+    const rule = referrer
+        ? await worker.call("content", "headerRule", { url, method, headers: { referer: referrer } }).catch((e) => {
+            console.warn(`couldn't set the Referer of ${url}, so it goes without`, e);
+            return null;
+        })
+        : null;
     const abort = new AbortController();
     const timer = timeout && setTimeout(() => {
         abort.abort(new DOMException(`no response after ${timeout}s`, "TimeoutError"));
@@ -137,9 +156,14 @@ async function send(request, proxy, signal) {
         body: body === null ? undefined : body,
         credentials: "omit",
         signal: signal ? AbortSignal.any([signal, abort.signal]) : abort.signal
-    }).finally(() => clearTimeout(timer)); // the body has its own timeout, see timedReader()
+    }).finally(() => {
+        clearTimeout(timer); // the body has its own timeout, see timedReader()
+        // the request has gone out with its headers by now
+        if (rule) worker.call("content", "dropHeaderRule", { id: rule }).catch((e) => console.warn("couldn't drop a header rule", e));
+    });
     return {
         stream: response.body, status: response.status, url: response.url, headers: [...response.headers.entries()],
+        redirected: response.redirected,
         abortRequest: () => abort.abort(new DOMException("The worker stopped reading it", "AbortError")),
     };
 }

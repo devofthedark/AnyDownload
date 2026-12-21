@@ -108,6 +108,9 @@ content.handle("cookies", async (params, { signal }) => {
 content.handle("potoken", async (params) => {
     return await callSw("potoken", params);
 });
+// for the worker's own requests, see workerFetch() in worker.js: only callSw() reaches a background that was stopped
+content.handle("headerRule", async (params) => await callSw("headerRule", params));
+content.handle("dropHeaderRule", async (params) => await callSw("dropHeaderRule", params));
 // the iframe hands over a direct channel to the worker, so fetch streams skip a hop
 content.handle("bridge", async ({ port }) => {
     content.connect('worker', messagePortLink(port));

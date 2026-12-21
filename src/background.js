@@ -125,9 +125,9 @@ async function cookies(url, tab) {
     return netscapeSerializer(await chrome.cookies.getAll(query));
 }
 
-// Headers fetch can't send, such as a Referer from another site (see proxyfetch in content.js), go on the
-// one request that needs them through a session rule matching only it: its exact URL and method, from its
-// tab. The content script drops the rule once the request is sent; RULE_LIFETIME is in case it can't.
+// Headers fetch can't send, such as a Referer from another site (see proxyfetch in content.js and workerFetch in
+// worker.js), go on the one request that needs them through a session rule matching only it: its exact URL
+// and method, from its tab. Whoever sends it drops the rule once it's sent; RULE_LIFETIME is in case it can't.
 const RULE_LIFETIME = 60_000;
 let lastRuleId = 0;
 async function addHeaderRule(tabId, { url, method, headers }) {
