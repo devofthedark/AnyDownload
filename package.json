@@ -6,6 +6,7 @@
     "vendor": "node scripts/vendor.mjs",
     "update": "node scripts/update.mjs",
     "package": "node scripts/package.mjs",
+    "test": "node --test tests/*.test.mjs",
     "test:e2e": "node scripts/e2e-suite.mjs",
     "postinstall": "node scripts/vendor.mjs"
   },
