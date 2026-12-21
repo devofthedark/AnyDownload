@@ -1,0 +1,18 @@
+# Runs the end-to-end tests in the oldest Chrome and Firefox src/manifest.json allows, each week. ci.yml uses
+# current ones, so it wouldn't notice something these don't have yet. When it fails, fix that or raise
+# minimum_chrome_version or strict_min_version.
+name: Oldest browsers
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    with:
+      oldest: true

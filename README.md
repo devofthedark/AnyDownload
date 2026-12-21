@@ -103,8 +103,10 @@ AnyDownload access to websites (in `src/firefox/`).
 
 ## Testing
 
-The tests load a build into a real browser and download from a page they serve themselves. They need `ffmpeg` on PATH,
-and either `firefox` on PATH (or its path in `FIREFOX_PATH`) or Chrome for Testing:
+`npm test` runs the unit tests in `tests/`.
+
+The end-to-end tests load a build into a real browser and download from a page they serve themselves. They need `ffmpeg`
+on PATH, and either `firefox` on PATH (or its path in `FIREFOX_PATH`) or Chrome for Testing:
 
 ```sh
 npx playwright-core install chromium
@@ -116,10 +118,13 @@ Then, after `npm run package`:
 npm run test:e2e -- downloads failures --root dist/chrome
 npm run test:e2e -- downloads failures --root dist/firefox --browser firefox
 npm run test:e2e -- updater --root dist/chrome
+npm run test:e2e -- youtube --root dist/chrome-store
 ```
 
-CI runs these on each pull request, with `downloads` on every build. They don't cover YouTube. To try one download from a
-real page, run `node scripts/e2e.mjs --url <page>`; the other options are at the top of `scripts/e2e.mjs`.
+CI runs all of these on each pull request, with `downloads` on every build, and weekly in the oldest browsers
+`src/manifest.json` allows. They don't cover downloading from YouTube, only the `chrome-store` build's refusal to. To try
+one download from a real page, run `node scripts/e2e.mjs --url <page>`; the other options are at the top of
+`scripts/e2e.mjs`.
 
 ## Credits
 

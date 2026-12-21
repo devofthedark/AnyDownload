@@ -1,5 +1,6 @@
 # Builds every target, then tests the zips that come out in real browsers (scripts/e2e-suite.mjs), so what's
-# tested is what ships. Called by ci.yml, and by release.yml before it drafts a release from the same zips.
+# tested is what ships. Called by ci.yml, by release.yml before it drafts a release from the same zips, and by
+# oldest-browsers.yml.
 #
 # Everything runs against a page the tests serve themselves. YouTube isn't covered: it tends to turn away
 # requests from datacenters like GitHub's, so try a real download there before a release or a yt-dlp bump.
@@ -7,6 +8,11 @@ name: Test
 
 on:
   workflow_call:
+    inputs:
+      oldest:
+        description: Test in the oldest browsers src/manifest.json allows, instead of current ones
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,10 +39,25 @@ jobs:
           path: dist/*.zip
           retention-days: 7
 
+  # scripts from src/ on their own, in Node (tests/)
+  unit:
+    if: ${{ !inputs.oldest }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - run: npm test
+        timeout-minutes: 5
+
   # Mozilla's linter, which Firefox Add-ons runs on uploads too. It's a job of its own, as nothing else has to
   # run its dependencies, least of all the job that makes the zips.
   lint:
     needs: build
+    if: ${{ !inputs.oldest }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -63,6 +84,7 @@ jobs:
           - { suite: failures, target: chrome, browser: chromium }
           - { suite: failures, target: firefox, browser: firefox }
           - { suite: updater, target: chrome, browser: chromium }
+          - { suite: youtube, target: chrome-store, browser: chromium }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -92,8 +114,30 @@ jobs:
 
       # not the runner's own Chrome or Chromium, see scripts/e2e.mjs. Firefox is the runner's.
       - name: Install Chrome for Testing
-        if: matrix.browser == 'chromium'
+        if: matrix.browser == 'chromium' && !inputs.oldest
         run: npx playwright-core install --with-deps --no-shell chromium
+
+      - name: Install the oldest Chrome for Testing allowed
+        if: matrix.browser == 'chromium' && inputs.oldest
+        run: |
+          milestone=$(jq -r '.minimum_chrome_version | split(".")[0]' src/manifest.json)
+          url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/latest-versions-per-milestone-with-downloads.json |
+            jq -er --arg milestone "$milestone" '.milestones[$milestone].downloads.chrome[] | select(.platform == "linux64").url')
+          curl -fsSL -o "$RUNNER_TEMP/chrome.zip" "$url"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          npx playwright-core install-deps chromium
+          "$RUNNER_TEMP/chrome-linux64/chrome" --version
+          echo "CHROME_PATH=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+
+      - name: Install the oldest Firefox allowed
+        if: matrix.browser == 'firefox' && inputs.oldest
+        run: |
+          version=$(jq -r .browser_specific_settings.gecko.strict_min_version src/manifest.json)
+          curl -fsSL -o "$RUNNER_TEMP/firefox.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/$version/linux-x86_64/en-US/firefox-$version.tar.xz"
+          tar -xJf "$RUNNER_TEMP/firefox.tar.xz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/firefox/firefox" --version
+          echo "FIREFOX_PATH=$RUNNER_TEMP/firefox/firefox" >> "$GITHUB_ENV"
 
       - name: Test
         timeout-minutes: 15
