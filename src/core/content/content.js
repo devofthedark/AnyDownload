@@ -174,7 +174,26 @@ async function main() {
         host.style.setProperty("top", `${top}px`, "important");
     });
 
+    // A page can turn into another without reloading, e.g. YouTube going from video to video, and the panel
+    // stays open then, so tell it (see "navigated" in iframe.js). Nothing here says when that happens in
+    // every browser, so look now and then. A #fragment or a time (YouTube's &t=) is still the same page,
+    // except for the fragments some sites use as their addresses (#/ and #!).
+    const address = () => {
+        const url = new URL(location.href);
+        if (!/^#[!/]/.test(url.hash)) url.hash = "";
+        url.searchParams.delete("t");
+        return url.href;
+    };
+    let lastAddress = address();
+    const addressTimer = setInterval(() => {
+        const now = address();
+        if (now === lastAddress) return;
+        lastAddress = now;
+        content.notify("iframe", "navigated", {});
+    }, 500);
+
     content.handle("close", async () => {
+        clearInterval(addressTimer);
         host.remove();
         // nothing will read them now, and left open they'd keep their connections busy
         abortOpenFetches("The panel was closed");

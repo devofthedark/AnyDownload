@@ -204,12 +204,11 @@ function updateStartEnabled() {
 videoSel.addEventListener('change', updateStartEnabled);
 audioSel.addEventListener('change', updateStartEnabled);
 
-// formats are only loaded once per panel, unless "Use Cookies" changes
+// formats are only loaded once, until something changes what's on offer (see resetFormats)
 let formatsLoaded = false;
 
-// What's on offer depends on the cookies (on YouTube even the client asked differs, see dl.py), so the
-// formats loaded before don't count any more and can be loaded again
-cookiesBox.addEventListener('change', () => {
+// The formats loaded before don't count any more and can be loaded again
+function resetFormats() {
     if (!formatsLoaded) return;
     formatsLoaded = false;
     formatsById = new Map();
@@ -217,9 +216,18 @@ cookiesBox.addEventListener('change', () => {
     fillSelect(videoSel, [], videoLabel);
     fillSelect(audioSel, [], audioLabel);
     loadFormatsBtn.textContent = 'Load available formats';
-    loadFormatsBtn.disabled = false;
+    loadFormatsBtn.disabled = busy;
     fillOutputs();
+    updateSubtitlesEnabled();
     updateStartEnabled();
+}
+// what's on offer depends on the cookies (on YouTube even the client asked differs, see dl.py)
+cookiesBox.addEventListener('change', resetFormats);
+// The page turned into another one, e.g. another video on YouTube, with the panel still open (see content.js)
+let pagesSeen = 0;
+iframeNode.handle("navigated", async () => {
+    pagesSeen++;
+    resetFormats();
 });
 
 // The "Embed" boxes are remembered from one panel to the next, unlike "Use Cookies"
@@ -304,9 +312,14 @@ cancelBtn.addEventListener('click', () => {
 loadFormatsBtn.addEventListener('click', async () => {
     statusEl.textContent = 'Loading formats…';
     const cookies = cookiesBox.checked;
+    const page = pagesSeen;
     try {
         // a playlist fails here, as it does for Download (see PlaylistNotSupported in dl.py)
         const formats = await workerJob('formats', { cookies });
+        if (page !== pagesSeen) {
+            statusEl.textContent = 'The page changed while its formats were loading. Load them again to pick one.';
+            return;
+        }
         formatsLoaded = true;
         loadFormatsBtn.disabled = true;
         formatsById = new Map(formats.map((f) => [f.id, f]));
