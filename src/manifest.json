@@ -20,6 +20,7 @@
     "scripting",
     "cookies",
     "storage",
+    "alarms",
     "declarativeNetRequestWithHostAccess"
   ],
   "host_permissions": [
@@ -43,7 +44,7 @@
   ],
   "background": {
     "service_worker": "background.js",
-    "scripts": ["rpc.js", "background.js"]
+    "scripts": ["rpc.js", "stores.js", "background.js"]
   },
   "icons": {
     "128":  "logo/icon128.png",

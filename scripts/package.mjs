@@ -21,7 +21,7 @@ const SRC = path.join(ROOT, 'src');
 const LIBS = path.join(ROOT, 'libs');
 const DIST = path.join(ROOT, 'dist');
 // everything the extension loads at runtime, from src/; the rest of the repo is build tooling
-const FILES = ['background.js', 'rpc.js', 'core', 'pages', 'logo'];
+const FILES = ['background.js', 'rpc.js', 'stores.js', 'core', 'pages', 'logo'];
 // shipped too, but kept at the top of the repo: the licenses where GitHub looks for them, and libs/
 // which is generated (see scripts/vendor.mjs)
 const LICENSES = ['LICENSE.txt', 'THIRD_PARTY_LICENSES.txt'];

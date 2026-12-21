@@ -5,6 +5,7 @@ importScripts(
     "/libs/mediabunny/mediabunny-aac-encoder.js",
     "/libs/mediabunny/mediabunny-flac-encoder.js",
     "/libs/mediabunny/mediabunny-mp3-encoder.js",
+    "/stores.js",
     "/core/worker/memory-fs.js",
     "/core/worker/mediabunny-merge.js"
 )
@@ -274,32 +275,17 @@ async function storage_root() {
 }
 
 // Each panel downloads into its own OPFS directory, so panels open in different tabs can't delete
-// or save each other's files. A panel holds a Web Lock named after its directory for as long as it's
-// open (the lock goes when the worker does), which tells a closed panel's leftovers from a live one's.
-const STORE_PREFIX = '_yt_dlp_OPFS_store';
-const STORE_DIR = `${STORE_PREFIX}_${crypto.randomUUID()}`;
-
-// Taken before anything creates the directory, so no other panel's cleanup can see it unlocked
-const storeLocked = new Promise((granted) => {
-    navigator.locks.request(STORE_DIR, () => {
-        granted();
-        return new Promise(() => {}); // never settles: hold the lock until this worker ends
-    });
+// or save each other's files. Claimed before anything creates it, so nothing takes it for a closed
+// panel's leftovers (see stores.js).
+const STORE_DIR = Stores.newName();
+const storeClaimed = storage.then(async ({ root, inMemory }) => {
+    if (inMemory) return; // only this worker can see it
+    await Stores.claim(root, STORE_DIR).catch((e) => console.warn("couldn't claim the download folder", e));
+    // the background does this too (see cleanUpStores there), but not while the browser was closed
+    Stores.removeStale(root).catch((e) => console.warn('could not clean up old downloads', e));
 });
-
-// Delete the directories of panels that have since closed (and the one all panels used to share)
-async function removeStaleStores() {
-    const held = new Set((await navigator.locks.query()).held.map((lock) => lock.name));
-    const root = await storage_root();
-    const stale = [];
-    for await (const [name, handle] of root.entries()) {
-        if (handle.kind === 'directory' && name.startsWith(STORE_PREFIX) && !held.has(name)) stale.push(name);
-    }
-    for (const name of stale) {
-        await root.removeEntry(name, { recursive: true }).catch((e) => console.warn(`could not remove ${name}`, e));
-    }
-}
-storeLocked.then(removeStaleStores).catch((e) => console.warn('could not clean up old downloads', e));
+// clears the last download's files, if the panel is still open by then (see runDownload)
+let clearTimer;
 
 // e.g. "Merging video and audio into .mp4, re-encoding audio from opus to aac"
 function muxLabel(label, reencoding) {
@@ -361,7 +347,7 @@ async function connectToPage() {
 // dl.py registers handlers with yt-dlp, which can only happen once, so it runs once, on startup
 async function setupPython() {
     set_status("Initializing yt-dlp…");
-    await storeLocked; // dl.py creates the directory
+    await storeClaimed; // dl.py creates the directory
     pyodide.globals.set("STORE_DIR", STORE_DIR);
     await pyodide.runPythonAsync(await (await fetch("/core/worker/dl.py")).text())
 }
@@ -395,6 +381,7 @@ async function runDownload(cookies, format, output, only, embed) {
     // Clear out the previous download's files here rather than right after handing them
     // off: the browser reads the blob lazily, so deleting the OPFS file too early can
     // cut the saved file short. dl.py's download() recreates the directory.
+    clearTimeout(clearTimer);
     await root.removeEntry(STORE_DIR, { recursive: true }).catch(() => {});
     let handedOff = false;
     try {
@@ -418,10 +405,12 @@ async function runDownload(cookies, format, output, only, embed) {
         }
         return { saved, warning };
     } finally {
-        // Only files handed to the panel have to stay, as OPFS ones are read lazily (see above). In
-        // memory the panel's files hold their own data, and a failed or cancelled download leaves
-        // nothing anyone will read, so free those now rather than at the next download.
-        if (inMemory || !handedOff) await root.removeEntry(STORE_DIR, { recursive: true }).catch(() => {});
+        // Only files handed to the panel have to stay, as OPFS ones are read lazily (see above), and only
+        // until the browser has saved them. In memory the panel's files hold their own data, and a failed or
+        // cancelled download leaves nothing anyone will read, so free those now.
+        const clear = () => root.removeEntry(STORE_DIR, { recursive: true }).catch(() => {});
+        if (inMemory || !handedOff) await clear();
+        else clearTimer = setTimeout(clear, Stores.KEEP_FOR);
     }
 }
 

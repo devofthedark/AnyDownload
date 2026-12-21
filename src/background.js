@@ -1,9 +1,9 @@
 if (typeof importScripts === "function") {
     try {
         // absolute: the chrome build runs this from updater/service-worker.js, which paths resolve against
-        importScripts("/rpc.js");
+        importScripts("/rpc.js", "/stores.js");
     } catch (e) {
-        console.warn("importScripts failed, continuing without rpc.js", e);
+        console.warn("importScripts failed, continuing without rpc.js and stores.js", e);
     }
 } else {
     console.warn("importScripts not available in this context");
@@ -74,12 +74,33 @@ async function openPanel(tab) {
             world: "ISOLATED"
         });
         await clearCantRun(tab.id);
+        await cleanUpLater();
     } catch (e) {
         console.warn(`can't open the panel in tab ${tab.id}`, e);
         await showCantRun(tab.id, e);
     }
 }
 chrome.action.onClicked.addListener(openPanel);
+
+// A panel that closes leaves its last download's files behind, as the browser may still be saving them, so
+// from the first panel on this looks every few minutes until none are left (see stores.js).
+const CLEANUP_ALARM = 'clean-up-stores';
+const CLEANUP_MINUTES = 5;
+function cleanUpLater() {
+    return chrome.alarms.create(CLEANUP_ALARM, { delayInMinutes: CLEANUP_MINUTES });
+}
+async function cleanUpStores() {
+    try {
+        if (await Stores.removeStale(await navigator.storage.getDirectory())) await cleanUpLater();
+    } catch (e) {
+        console.warn("couldn't clean up old downloads", e);
+    }
+}
+chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === CLEANUP_ALARM) return cleanUpStores();
+});
+// the browser may have been closed before the alarm
+chrome.runtime.onStartup.addListener(cleanUpStores);
 
 // Runs in the page's MAIN world, where YouTube's player keeps its PO token minter. Injected once per
 // token rather than leaving an RPC node there: anything in the MAIN world is reachable by the page.
