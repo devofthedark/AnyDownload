@@ -1,5 +1,5 @@
-# Builds every target on each PR (including Dependabot's) and push to main, so a dependency bump that
-# breaks vendoring or packaging fails here. It doesn't test downloads.
+# Builds and tests every target (test.yml) on each PR (including Dependabot's) and push to main, so a
+# dependency bump that breaks vendoring, packaging or downloading fails here.
 name: CI
 
 on:
@@ -15,23 +15,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  # the one check to require for merging, whatever jobs test.yml has
+  passed:
+    needs: test
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: lts/*
-          cache: npm
-
-      # postinstall runs scripts/vendor.mjs, which builds libs/ and downloads the wheels from PyPI
-      - run: npm ci
-
-      - run: npm run package
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: extension-builds
-          path: dist/*.zip
-          retention-days: 7
+      - run: '[ "$RESULT" = success ]'
+        env:
+          RESULT: ${{ needs.test.result }}

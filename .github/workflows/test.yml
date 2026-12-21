@@ -1,0 +1,112 @@
+# Builds every target, then tests the zips that come out in real browsers (scripts/e2e-suite.mjs), so what's
+# tested is what ships. Called by ci.yml, and by release.yml before it drafts a release from the same zips.
+#
+# Everything runs against a page the tests serve themselves. YouTube isn't covered: it tends to turn away
+# requests from datacenters like GitHub's, so try a real download there before a release or a yt-dlp bump.
+name: Test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      # postinstall runs scripts/vendor.mjs, which builds libs/ and downloads the wheels from PyPI
+      - run: npm ci
+
+      - run: npm run package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extension-builds
+          path: dist/*.zip
+          retention-days: 7
+
+  # Mozilla's linter, which Firefox Add-ons runs on uploads too. It's a job of its own, as nothing else has to
+  # run its dependencies, least of all the job that makes the zips.
+  lint:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: extension-builds
+          path: dist
+
+      - run: unzip -q dist/anydownload-*-firefox.zip -d dist/firefox
+
+      - run: npx --yes web-ext@10 lint --source-dir dist/firefox
+
+  e2e:
+    needs: build
+    name: ${{ matrix.suite }} (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: downloads, target: chrome, browser: chromium }
+          - { suite: downloads, target: chrome-store, browser: chromium }
+          - { suite: downloads, target: edge-store, browser: chromium }
+          - { suite: downloads, target: opera-store, browser: chromium }
+          - { suite: downloads, target: firefox, browser: firefox }
+          - { suite: failures, target: chrome, browser: chromium }
+          - { suite: failures, target: firefox, browser: firefox }
+          - { suite: updater, target: chrome, browser: chromium }
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      # for playwright-core only: libs/ comes with the build
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: extension-builds
+          path: dist
+
+      - run: unzip -q "dist/anydownload-*-$TARGET.zip" -d "dist/$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+
+      # makes the test media and reads what was saved. Firefox decodes H.264 and AAC with its libraries too.
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      # not the runner's own Chrome or Chromium, see scripts/e2e.mjs. Firefox is the runner's.
+      - name: Install Chrome for Testing
+        if: matrix.browser == 'chromium'
+        run: npx playwright-core install --with-deps --no-shell chromium
+
+      - name: Test
+        timeout-minutes: 15
+        run: node scripts/e2e-suite.mjs "$SUITE" --browser "$BROWSER" --root "dist/$TARGET" --jobs 2 --logs e2e-logs
+        env:
+          SUITE: ${{ matrix.suite }}
+          BROWSER: ${{ matrix.browser }}
+          TARGET: ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-logs-${{ matrix.suite }}-${{ matrix.target }}
+          path: e2e-logs
+          if-no-files-found: ignore
+          retention-days: 7
