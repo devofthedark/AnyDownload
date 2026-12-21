@@ -15,6 +15,12 @@
 // which has to end the stalled request at once. --media none is a page with no video,
 // which passes if the panel says so in one line rather than a traceback. --badge (Firefox only)
 // clicks the toolbar button, as far as a script can, on a page the extension can't run on.
+// --agree clicks the toolbar button before the terms are accepted, which has to open them rather than the
+// panel, then accepts them there and downloads. Without it they count as accepted from the start.
+// --youtube page|embed (Chromium only) tests that the chrome-store build refuses YouTube, so --root defaults
+// to dist/chrome-store, against a stand-in for youtube.com, with no access to the real one: page clicks the
+// button on YouTube itself, which has to show the notice instead of the panel, embed on a page with a YouTube
+// video in it, which the panel has to refuse without asking YouTube for anything.
 // --updater <case> (Chromium only) tests the chrome build's update checker, so --root defaults to
 // dist/chrome (see `npm run package`), against a stand-in for GitHub (see serveGithub()) whose latest
 // release is 9.9.9: newer (the panel offers it and the update page downloads it), same (the release is
@@ -52,7 +58,8 @@
 //                             [--video default|none|<id>] [--audio default|none|<id>]
 //                             [--output default|mp3|flac|opus|...] [--source-audio aac|opus|...] [--headed] [--keep]
 //                             [--break worker-script|pyodide|bridge] [--root <dir>] [--quiet]
-//                             [--stall headers|body] [--cross] [--cancel] [--close] [--badge]
+//                             [--stall headers|body] [--cross] [--cancel] [--close] [--badge] [--agree]
+//                             [--youtube page|embed]
 //                             [--updater newer|same|rc-tag|bad-digest|no-asset|rate-limited|replace|reload]
 //                             [--url <page>] [--profile <dir>] [--login] [--cookies] [--clients default|<a,b,...>]
 //                             [--verbose] [--min-height <n>] [--formats-only] [--log <file>] [--watch <regex>]
@@ -65,8 +72,9 @@
 // ignores --load-extension, and a plain Chromium build can't decode AAC. Firefox runs FIREFOX_PATH, or
 // else `firefox` from PATH, driven over WebDriver BiDi. scripts/e2e-suite.mjs runs the sets of these CI does.
 //
-// The toolbar button can't be clicked from a script, so the extension is copied to a temp dir
-// with a manifest that also injects the content script on the test page, as clicking it would.
+// The panel is opened as a user would, by the toolbar button: in Firefox through the button's own action, in
+// Chromium by sending the extension the event a click does (see clickButton). The extension is copied to a temp
+// dir first, for the options that change something in it.
 
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -104,6 +112,8 @@ const { values: opts } = parseArgs({
         cancel: { type: 'boolean', default: false },
         close: { type: 'boolean', default: false },
         badge: { type: 'boolean', default: false },
+        agree: { type: 'boolean', default: false },
+        youtube: { type: 'string' },
         updater: { type: 'string' },
         url: { type: 'string' },
         log: { type: 'string' },
@@ -137,14 +147,21 @@ for (const what of embed ?? []) {
 }
 if (opts['rewrite-headers'] && !opts.watch) throw new Error('--rewrite-headers needs --watch <regex> for the requests to rewrite');
 // these need the local server or the extension's own pages
-if (opts.url && (opts.stall || opts.cross || opts.cancel || opts.close || opts.updater || opts.badge)) {
-    throw new Error("--url can't be combined with --stall, --cross, --cancel, --close, --updater or --badge");
+if (opts.url && (opts.stall || opts.cross || opts.cancel || opts.close || opts.updater || opts.badge || opts.youtube)) {
+    throw new Error("--url can't be combined with --stall, --cross, --cancel, --close, --updater, --badge or --youtube");
 }
 // cancelling is tested where the download can't get on by itself
 if ((opts.cancel || opts.close) && !opts.stall) opts.stall = 'body';
 if (opts.theme && !['light', 'dark', 'system'].includes(opts.theme)) throw new Error(`unknown --theme ${opts.theme}`);
 // only the chrome build has the update checker
 if (opts.updater && !opts.root) opts.root = path.join(ROOT, 'dist', 'chrome');
+if (opts.youtube) {
+    if (!['page', 'embed'].includes(opts.youtube)) throw new Error(`unknown --youtube ${opts.youtube}`);
+    // only the chrome-store build refuses it
+    opts.root ??= path.join(ROOT, 'dist', 'chrome-store');
+    // the embedded video is all there is on the page
+    opts.media = 'none';
+}
 
 const READY_TIMEOUT = 5 * 60_000; // Pyodide + wheels on a cold profile
 const DOWNLOAD_TIMEOUT = 10 * 60_000;
@@ -240,6 +257,9 @@ function makeExtras(media) {
     };
 }
 
+// --youtube: a made-up video's ID, which are 11 characters
+const YOUTUBE_ID = 'AnyDownload';
+
 // `mediaOrigin` is where the page points for its media: '' for the page's own origin
 function makeMedia(mediaOrigin = '') {
     const media = path.join(tmp, 'site', 'media');
@@ -255,7 +275,8 @@ function makeMedia(mediaOrigin = '') {
     fs.writeFileSync(path.join(tmp, 'site', 'index.html'),
         '<!doctype html><meta charset="utf-8"><title>AnyDownload e2e</title>\n' +
         (pageTheme ? `<style>:root { color-scheme: ${pageTheme}; background: ${pageTheme === 'dark' ? '#000' : '#fff'}; }</style>\n` : '') +
-        videos.map((src) => `<video controls src="${src}"${extras.attributes}>${extras.tracks}</video>\n`).join(''));
+        videos.map((src) => `<video controls src="${src}"${extras.attributes}>${extras.tracks}</video>\n`).join('') +
+        (opts.youtube === 'embed' ? `<iframe src="https://www.youtube.com/embed/${YOUTUBE_ID}"></iframe>\n` : ''));
 }
 
 const TYPES = {
@@ -409,7 +430,7 @@ const BREAKS = {
         '{ ytx: "bridge", token }', '{ ytx: "bridge", token: "not-the-stored-one" }'),
 };
 
-// the extension as loaded from disk, plus a content script entry for the test page
+// a copy of the extension, changed only as the options ask
 function makeExtension(origin) {
     const ext = path.join(tmp, 'extension');
     const root = opts.root ? path.resolve(opts.root) : path.join(ROOT, 'src');
@@ -455,21 +476,46 @@ function makeExtension(origin) {
         patch(dlPy, '        _check_cancelled()\n        new_headers = {}',
             `        _check_cancelled()\n        request.headers.update(${JSON.stringify(wantedHeaders())})\n        new_headers = {}`);
     }
-    const manifestFile = path.join(ext, 'manifest.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-    extVersion = manifest.version;
-    // the scripts background.js injects when the toolbar button is clicked, as this copy has them
-    const injected = /files:\s*\[([^\]]*)\]/.exec(fs.readFileSync(path.join(ext, 'background.js'), 'utf8'));
-    if (!injected) throw new Error("couldn't find the injected content scripts in background.js");
-    manifest.content_scripts = [{
-        // Firefox match patterns can't carry a port; without one both browsers match any port
-        matches: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`],
-        js: [...injected[1].matchAll(/["']\/?([^"']+)["']/g)].map((m) => m[1]),
-        run_at: 'document_idle',
-    }];
-    fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
+    extVersion = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8')).version;
     return ext;
 }
+
+// --agree: the toolbar button before the terms are accepted opens them and not the panel, until they're
+// accepted there. Written once for both drivers: `agreementPages` returns the open tabs with the terms, each
+// with an evaluate() and a close(), and `panelOpen` whether the test page has the panel.
+async function agreeFirst({ click, agreementPages, panelOpen }) {
+    const opened = (what) => waitFor(what, async () => {
+        const pages = await agreementPages();
+        return pages.length > 0 && pages;
+    }, 30_000);
+    // installing opens them too (see onInstalled in background.js)
+    for (const page of await opened('the terms to open on installing')) await page.close();
+    await waitFor('the terms to close', async () => !(await agreementPages()).length, 10_000);
+
+    await click();
+    const [page] = await opened('the button to open the terms');
+    await sleep(1000);
+    if (await panelOpen()) throw new Error('the panel opened before the terms were accepted');
+    const terms = async () => JSON.parse(await page.evaluate(`(async () => JSON.stringify({
+        canAccept: !document.getElementById('accept').disabled,
+        accepted: !document.getElementById('accepted').hidden,
+        stored: (await chrome.storage.local.get({ agree: false })).agree,
+    }))()`));
+    const expectTerms = async (when, want) => {
+        const got = await waitFor(`the terms ${when}`, async () => {
+            const now = await terms();
+            return Object.entries(want).every(([k, v]) => now[k] === v) && now;
+        }, 5000).catch(async () => { throw new Error(`${when}, the terms are ${JSON.stringify(await terms())}, expected ${JSON.stringify(want)}`); });
+        log(`${when}, the terms are ${JSON.stringify(got)}`);
+    };
+    await expectTerms('before checking the box', { canAccept: false, accepted: false, stored: false });
+    await page.evaluate(`document.getElementById('check').click()`);
+    await expectTerms('after checking the box', { canAccept: true, accepted: false, stored: false });
+    await page.evaluate(`document.getElementById('accept').click()`);
+    await expectTerms('after accepting', { accepted: true, stored: true });
+}
+const ACCEPT_TERMS = 'chrome.storage.local.set({ agree: true })';
+const TERMS_PAGE = /-extension:.*\/pages\/agreement\/index\.html/;
 
 // --profile: which cookies it has for the page, by name only, and whether yt-dlp would take them for a
 // YouTube sign-in (as _has_auth_cookies in its youtube/_base.py does). Tells whether --login's sign-in
@@ -1075,6 +1121,54 @@ async function chromiumPath() {
     return executablePath;
 }
 
+// Clicks the extension's toolbar button with `page` in front, as near as a script gets: by sending the
+// background the event a click does, with the page's tab.
+async function clickButton(background, page) {
+    await background.evaluate(async (url) => {
+        const tab = (await chrome.tabs.query({})).find((t) => t.url === url);
+        if (!tab) throw new Error(`no tab at ${url}`);
+        chrome.action.onClicked.dispatch(tab);
+    }, page.url());
+}
+
+// --youtube: youtube.com's stand-in, and what was asked of it
+const YOUTUBE_SITE = /^https?:\/\/([^/]+\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com|ytimg\.com|googlevideo\.com)(:\d+)?\//;
+const youtubeRequests = [];
+async function serveYouTube(context) {
+    context.on('request', (request) => {
+        if (YOUTUBE_SITE.test(request.url())) youtubeRequests.push({ type: request.resourceType(), url: request.url() });
+    });
+    await context.route(YOUTUBE_SITE, (route) => route.fulfill({
+        contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><title>Not YouTube</title>',
+    }));
+}
+
+// --youtube page: what the button opened there, before and after closing it, and once clicked again. The
+// notice is in a shadow root, as the panel's frame is.
+async function noticeRun(page, click) {
+    const shown = async () => ({
+        notice: await page.evaluate(`[...document.documentElement.children]
+            .map((el) => el.shadowRoot?.querySelector('.notice p')?.textContent).filter(Boolean)`),
+        panel: page.frames().some((f) => /\/core\/iframe\/iframe\.html/.test(f.url())),
+    });
+    const settled = async () => {
+        await waitFor('something to open', async () => {
+            const { notice, panel } = await shown();
+            return notice.length || panel;
+        }, 30_000);
+        await sleep(1000); // for a panel opening as well
+        return await shown();
+    };
+    await click();
+    const seen = { first: await settled() };
+    await page.evaluate(`[...document.documentElement.children]
+        .map((el) => el.shadowRoot?.querySelector('.notice button')).find(Boolean)?.click()`);
+    seen.closed = await shown();
+    await click();
+    seen.again = await settled();
+    return seen;
+}
+
 async function chromiumRun(url, ext) {
     const { chromium } = await import('playwright-core');
     const executablePath = await chromiumPath();
@@ -1094,7 +1188,10 @@ async function chromiumRun(url, ext) {
         headless: !opts.headed,
         ...(opts.theme && { colorScheme: null }),
         // a real page's own player may start playing
-        args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--mute-audio', ...(process.env.E2E_CHROME_ARGS?.split(' ').filter(Boolean) ?? [])],
+        args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--mute-audio',
+            // --youtube: only the stand-in answers, whoever asks
+            ...(opts.youtube ? ['--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'] : []),
+            ...(process.env.E2E_CHROME_ARGS?.split(' ').filter(Boolean) ?? [])],
         acceptDownloads: true,
     });
     const downloads = [];
@@ -1128,12 +1225,32 @@ async function chromiumRun(url, ext) {
 
         if (opts.watch) context.on('response', watchResponse);
         if (opts['rewrite-headers']) await context.route(new RegExp(opts.watch), rewriteHeaders);
+        if (opts.youtube) await serveYouTube(context);
         // before the page sets any of its own
         if (opts.profile) logProfileCookies((await context.cookies(url)).map((c) => c.name), url);
         await page.goto(url);
-        const frame = await waitFor('the panel iframe',
-            async () => page.frames().find((f) => /^chrome-extension:.*\/core\/iframe\/iframe\.html/.test(f.url())),
-            60_000);
+        const background = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker', { timeout: 30_000 });
+        const click = () => clickButton(background, page);
+        const findPanel = () => page.frames().find((f) => /^chrome-extension:.*\/core\/iframe\/iframe\.html/.test(f.url()));
+        if (opts.agree) {
+            await agreeFirst({
+                click,
+                agreementPages: async () => context.pages().filter((p) => !p.isClosed() && TERMS_PAGE.test(p.url())),
+                panelOpen: async () => !!findPanel(),
+            });
+        } else {
+            await background.evaluate(ACCEPT_TERMS);
+        }
+        // the click looks for updates too, so let the look on installing finish, or GitHub gets asked twice
+        if (opts.updater) {
+            await waitFor('the update check', () => background.evaluate(
+                `chrome.storage.local.get('updateCheck').then(({ updateCheck }) => !!updateCheck?.checkedAt)`), 30_000);
+        }
+        if (opts.youtube === 'page') {
+            return { browser: `chromium ${context.browser()?.version() ?? ''}`.trim(), final: await noticeRun(page, click), files: [] };
+        }
+        await click();
+        const frame = await waitFor('the panel iframe', async () => findPanel(), 60_000);
         if (opts.theme) {
             const welcome = await waitFor('the welcome page',
                 async () => context.pages().find((p) => /^chrome-extension:.*\/pages\/welcome\/index\.html/.test(p.url())), 30_000);
@@ -1316,10 +1433,10 @@ async function firefoxRun(url, ext) {
     log(`firefox: ${bin}`);
     const args = ['--no-remote', '--profile', profile, '--remote-debugging-port=0'];
     if (!opts.headed) args.unshift('--headless');
-    // BiDi only runs scripts in the extension's own pages with this, and newer Firefox wants the variable too
-    const systemAccess = opts.badge || opts['probe-headers'] || opts.theme;
-    if (systemAccess) args.push('-remote-allow-system-access');
-    const env = { ...firefoxEnv(), ...(systemAccess && { MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' }) };
+    // BiDi only runs scripts in the browser's window and the extension's own pages with this, and newer Firefox
+    // wants the variable too
+    args.push('-remote-allow-system-access');
+    const env = { ...firefoxEnv(), MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' };
     const ff = spawn(bin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     try {
         const wsUrl = await new Promise((resolve, reject) => {
@@ -1383,11 +1500,7 @@ async function firefoxRun(url, ext) {
             }
             return null;
         };
-        const panel = await waitFor('the panel iframe', async () => {
-            const tree = await bidi.send('browsingContext.getTree', { root: top });
-            return findPanel(tree.contexts);
-        }, 60_000);
-
+        const panelNode = async () => findPanel((await bidi.send('browsingContext.getTree', { root: top })).contexts);
         const evaluateIn = (context, where) => async (expression) => {
             const res = await bidi.send('script.evaluate', {
                 expression, target: { context }, awaitPromise: true, resultOwnership: 'none',
@@ -1395,22 +1508,44 @@ async function firefoxRun(url, ext) {
             if (res.type === 'exception') throw new Error(`in ${where}: ${res.exceptionDetails.text}`);
             return res.result.value ?? null;
         };
+        const tabsAt = async (re) => (await bidi.send('browsingContext.getTree', { maxDepth: 0 })).contexts.filter((c) => re.test(c.url));
+        // installing opened the welcome page in a tab of its own (see onInstalled in background.js)
+        const welcome = await waitFor('the welcome page',
+            async () => (await tabsAt(/^moz-extension:.*\/pages\/welcome\/index\.html/))[0], 30_000);
+
+        // the toolbar button's own action, from the browser window's scripts, on the test page's tab
+        const { contexts: windows } = await bidi.send('browsingContext.getTree', { 'moz:scope': 'chrome', maxDepth: 0 });
+        const browserWindow = windows.find((c) => c.url === 'chrome://browser/content/browser.xhtml');
+        if (!browserWindow) throw new Error(`no browser window among ${windows.map((c) => c.url).join(', ')}`);
+        const click = async () => {
+            await bidi.send('browsingContext.activate', { context: top });
+            await evaluateIn(browserWindow.context, 'the browser window')(`(() => {
+                const { ExtensionParent } = ChromeUtils.importESModule('resource://gre/modules/ExtensionParent.sys.mjs');
+                const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(extension)});
+                ExtensionParent.apiManager.global.browserActionFor(extension).triggerAction(window);
+            })()`);
+        };
+        if (opts.agree) {
+            await agreeFirst({
+                click,
+                agreementPages: async () => (await tabsAt(TERMS_PAGE)).map(({ context }) => ({
+                    evaluate: evaluateIn(context, 'the terms'),
+                    close: () => bidi.send('browsingContext.close', { context }),
+                })),
+                panelOpen: async () => !!(await panelNode()),
+            });
+        } else {
+            await evaluateIn(welcome.context, 'welcome page')(ACCEPT_TERMS);
+        }
+        await click();
+        const panel = await waitFor('the panel iframe', panelNode, 60_000);
+
         if (opts.badge) {
-            // installing opened the welcome page in a tab of its own (see onInstalled in background.js)
-            const welcome = await waitFor('the welcome page', async () => {
-                const { contexts: tabs } = await bidi.send('browsingContext.getTree', { maxDepth: 0 });
-                return tabs.find((c) => /^moz-extension:.*\/pages\/welcome\/index\.html/.test(c.url));
-            }, 30_000);
             const final = await badgeCheck(evaluateIn(welcome.context, 'welcome page'));
             await bidi.send('session.end').catch(() => {});
             return { browser: version, final, files: [] };
         }
         if (opts.theme) {
-            // a tab of its own, opened on installing (see onInstalled in background.js)
-            const welcome = await waitFor('the welcome page', async () => {
-                const { contexts: tabs } = await bidi.send('browsingContext.getTree', { maxDepth: 0 });
-                return tabs.find((c) => /^moz-extension:.*\/pages\/welcome\/index\.html/.test(c.url));
-            }, 30_000);
             const final = await themeCheck({
                 page: evaluateIn(top, 'page'),
                 panel: evaluateIn(panel.context, 'panel'),
@@ -1425,12 +1560,7 @@ async function firefoxRun(url, ext) {
             return { browser: version, final, files: [] };
         }
         if (opts['probe-headers']) {
-            // the panel, framed in a web page, gets no declarativeNetRequest in Firefox: the welcome page, a tab
-            // of its own opened on installing (see onInstalled in background.js), has it
-            const welcome = await waitFor('the welcome page', async () => {
-                const { contexts: tabs } = await bidi.send('browsingContext.getTree', { maxDepth: 0 });
-                return tabs.find((c) => /^moz-extension:.*\/pages\/welcome\/index\.html/.test(c.url));
-            }, 30_000);
+            // the panel, framed in a web page, gets no declarativeNetRequest in Firefox: the welcome page has it
             const table = await probeHeaders(evaluateIn(welcome.context, 'welcome page'), evaluateIn(panel.context, 'panel'),
                 evaluateIn(top, 'page'), new URL(url).origin);
             await bidi.send('session.end').catch(() => {});
@@ -1492,6 +1622,7 @@ async function login() {
 
 async function main() {
     if (opts.updater && opts.browser !== 'chromium') throw new Error('--updater tests the chrome build, so it needs --browser chromium');
+    if (opts.youtube && opts.browser !== 'chromium') throw new Error('--youtube tests the chrome-store build, so it needs --browser chromium');
     const unknown = opts['rewrite-headers']?.split(',').filter((what) => !(what in REWRITES)) ?? [];
     if (unknown.length) throw new Error(`unknown --rewrite-headers ${unknown.join(', ')}`);
     if (opts.login) return await login();
@@ -1503,7 +1634,7 @@ async function main() {
     const mediaServer = opts.cross ? await serve('media') : null;
     if (!opts.url) makeMedia(mediaServer ? `http://127.0.0.1:${mediaServer.address().port}` : '');
     const ext = makeExtension(origin);
-    const pageUrl = opts.url ?? `${origin}/`;
+    const pageUrl = opts.url ?? (opts.youtube === 'page' ? `https://www.youtube.com/watch?v=${YOUTUBE_ID}` : `${origin}/`);
     let result;
     try {
         if (opts.browser === 'chromium') result = await chromiumRun(pageUrl, ext);
@@ -1568,6 +1699,27 @@ async function main() {
         const ok = /^Ready/.test(result.final) && formatsMaxHeight >= minHeight;
         console.log(`${result.browser}: the formats offered go up to ${formatsMaxHeight}p`
             + `${minHeight ? `, expected at least ${minHeight}p` : ''}; the panel says ${JSON.stringify(result.final)}`);
+        console.log(ok ? 'PASS' : 'FAIL');
+        return ok;
+    }
+    if (opts.youtube === 'page') {
+        const { first, closed, again } = result.final;
+        const noticeOnly = ({ notice, panel }) => notice.length === 1 && /Downloading from YouTube is not supported/.test(notice[0]) && !panel;
+        const ok = noticeOnly(first) && !closed.notice.length && !closed.panel && noticeOnly(again);
+        console.log(`${result.browser}, on YouTube: ${JSON.stringify(result.final, null, 2)}`);
+        console.log(ok ? 'PASS' : 'FAIL');
+        return ok;
+    }
+    if (opts.youtube === 'embed') {
+        // the page's own frame is a document; anything else asked of YouTube would be the extension's
+        const asked = youtubeRequests.filter(({ type }) => type !== 'document');
+        const embedded = youtubeRequests.length > asked.length;
+        const refused = (text) => /downloading from YouTube isn't supported/.test(text ?? '');
+        const ok = embedded && !asked.length && /^Error: /.test(result.final) && refused(result.final) && !result.files.length
+            && (!opts.formats || /^Error loading formats: /.test(formatsStatus) && refused(formatsStatus));
+        console.log(`${result.browser}, a page with a YouTube video: the panel says ${JSON.stringify(result.final)}`
+            + `${opts.formats ? ` (formats: ${JSON.stringify(formatsStatus)})` : ''}, asked of YouTube: ${JSON.stringify(asked)}`
+            + `${embedded ? '' : ", but the page's own YouTube frame never loaded"}`);
         console.log(ok ? 'PASS' : 'FAIL');
         return ok;
     }

@@ -1,14 +1,16 @@
 // Runs sets of scripts/e2e.mjs checks, each its own browser, and fails if any of them does. CI runs these on
 // the packaged builds (see .github/workflows/test.yml).
 //   downloads   the ways a download gets merged, converted and saved, for every build
-//   failures    a panel that can't start, stalled, cancelled and closed downloads, and pages it can't download from
+//   failures    a panel that can't start or whose terms aren't accepted yet, stalled, cancelled and closed
+//               downloads, and pages it can't download from
 //   updater     the chrome build's update checker (Chromium only)
+//   youtube     the chrome-store build's refusal to download from YouTube (Chromium only)
 //
-// Usage: node scripts/e2e-suite.mjs <downloads|failures|updater>... [--browser chromium|firefox] [--root <dir>]
+// Usage: node scripts/e2e-suite.mjs <downloads|failures|updater|youtube>... [--browser chromium|firefox] [--root <dir>]
 //                                   [--jobs <n>] [--logs <dir>]
 //
 // --browser and --root go to e2e.mjs: --root is the build to test, e.g. dist/firefox, or src/ if not given
-// (dist/chrome for updater). --jobs runs that many at once. A failed check's output is shown; --logs saves
+// (dist/chrome for updater, dist/chrome-store for youtube). --jobs runs that many at once. A failed check's output is shown; --logs saves
 // every check's, along with the browser's console, which isn't shown.
 
 import { spawn } from 'node:child_process';
@@ -29,6 +31,7 @@ const SUITES = {
         // needs a build whose stdlib is still a .zip, so not edge-store or opera-store
         'break-pyodide': ['--break', 'pyodide'],
         'break-bridge': ['--break', 'bridge'],
+        'accept-terms': ['--agree'],
         cancel: ['--cancel'],
         close: ['--close'],
         'stall-headers': ['--stall', 'headers'],
@@ -39,6 +42,10 @@ const SUITES = {
     },
     updater: Object.fromEntries(['newer', 'same', 'rc-tag', 'bad-digest', 'no-asset', 'rate-limited', 'replace', 'reload']
         .map((name) => [`updater-${name}`, ['--updater', name]])),
+    youtube: {
+        'youtube-page': ['--youtube', 'page'],
+        'youtube-embed': ['--youtube', 'embed', '--formats'],
+    },
 };
 
 const { values: opts, positionals: suites } = parseArgs({
